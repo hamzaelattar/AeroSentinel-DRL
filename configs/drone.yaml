@@ -11,3 +11,31 @@ controller:
 
 lidar:
   max_range: 30.0                # m, measured from the drone centre
+
+battery:
+  capacity_wh: 25.0
+  energy_per_meter: 0.025       # Wh/m
+
+mission:
+  reserve_wh: 3.0
+  patrol_altitude_m: 5.0
+  waypoint_spacing_m: 8.0
+  arrival_tolerance_m: 0.5
+  charging_power_w: 100.0
+
+observations:
+  altitude_scale_m: 50.0          # Position and waypoint Z normalization
+  velocity_scale_m_s: [5.0, 5.0, 3.0]  # World X, Y, Z normalization
+
+flight:
+  max_velocity_m_s: [5.0, 5.0, 3.0] # Per-axis velocity limits
+  max_yaw_rate_rad_s: 1.5
+  min_altitude_m: 0.5
+  max_altitude_m: 50.0
+
+environment:
+  physics_timestep_s: 0.004166666666666667 # 240 Hz
+  physics_steps_per_action: 24           # Agent control interval: 0.1 s
+  max_episode_steps: 30000                # Maximum simulated duration: 3000 s
+  patrol_cycles: 1
+  station_indices: [[0, 0], [-1, -1]]     # Indices in the generated X and Y street lists

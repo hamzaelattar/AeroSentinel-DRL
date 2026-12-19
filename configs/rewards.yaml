@@ -1,0 +1,12 @@
+# Fixed coefficients for an experiment. Penalized components use a negative sign in code.
+progress: 2
+waypoint: 20
+patrol: 100
+collision: 200
+proximity: 10
+boundary: 50
+time: 0.1
+energy: 20
+
+# Distance from the drone centre where the proximity penalty starts.
+proximity_threshold_m: 2.0
