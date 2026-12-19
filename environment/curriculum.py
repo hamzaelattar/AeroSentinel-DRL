@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from math import isfinite
 
+import networkx as nx
 import numpy as np
 import yaml
 
@@ -23,8 +24,11 @@ class CurriculumStage:
     static_obstacles: int = 0
     dynamic_obstacles: int = 0
     lidar_noise_std_m: float = 0.0
+    short_route_m: float | None = None
 
     def __post_init__(self):
+        if self.short_route_m is not None and (self.route != "edge" or not isfinite(self.short_route_m) or self.short_route_m <= 0):
+            raise ValueError("Short routes require a positive length and an edge route.")
         if self.route not in ("edge", "block", "city"):
             raise ValueError("Curriculum route must be edge, block or city.")
         if self.max_episode_steps <= 0 or min(self.static_obstacles, self.dynamic_obstacles) < 0:
@@ -85,6 +89,17 @@ class CurriculumDroneEnv(DroneEnv):
         nodes = [(x, y) for x in xs for y in (ys if self.stage.route == "block" else ys[:1])]
         graph = self.city["graph"] if self.stage.route == "city" else self.city["graph"].subgraph(nodes)
         stations = self._station_nodes(self.city) if self.stage.route == "city" else (min(graph.nodes),)
+        if self.stage.short_route_m is not None:
+            # A short training segment lies on an existing street; vary direction and starting intersection.
+            edges = list(self.city["graph"].edges(data=True))
+            start, end, attributes = edges[int(self.np_random.integers(len(edges)))]
+            if self.np_random.integers(2):
+                start, end = end, start
+            length = min(self.stage.short_route_m, attributes["weight"])
+            goal = tuple(np.asarray(start) + (np.asarray(end) - start) * length / attributes["weight"])
+            graph = nx.Graph()
+            graph.add_edge(start, goal, **{**attributes, "weight": length})
+            stations = (start,)
         route = plan_patrol(graph, stations[0])
         battery = None
         if self.stage.battery_capacity_wh is not None:

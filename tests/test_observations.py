@@ -20,17 +20,17 @@ class ObservationTests(unittest.TestCase):
     def test_observation_shape_order_and_numeric_normalization(self):
         lidar = np.linspace(0, 30, 98)
         observation = self.builder.build(
-            position=(100, 50, 25), velocity=(2.5, -5, 1.5), yaw=pi / 2,
-            waypoint=(120, 10, 30), lidar_distances=lidar,
+            position=(100, 50, 25), velocity=(1.5, -3, 0.75), yaw=pi / 2,
+            waypoint=(104, 48, 30), lidar_distances=lidar,
             remaining_range_m=500, station_distance_m=250,
         )
 
         self.assertEqual(observation.shape, (OBSERVATION_SIZE,))
         self.assertEqual(observation.dtype, np.float32)
         np.testing.assert_allclose(observation[:3], (0.5, 0.25, 0.5))
-        np.testing.assert_allclose(observation[3:6], (0.5, -1, 0.5))
+        np.testing.assert_allclose(observation[3:6], (-1, -0.5, 0.5))
         self.assertAlmostEqual(observation[6], 0.5)
-        np.testing.assert_allclose(observation[7:10], (0.1, -0.2, 0.1))
+        np.testing.assert_allclose(observation[7:10], (-0.2, -0.4, 0.5))
         np.testing.assert_allclose(observation[10:108], lidar / 30)
         np.testing.assert_allclose(observation[108:], (0.5, 0.25))
         self.assertTrue(np.isfinite(observation).all())
@@ -47,7 +47,7 @@ class ObservationTests(unittest.TestCase):
                 self.assertTrue(np.isfinite(observation).all())
                 self.assertTrue(np.all((-1 <= observation) & (observation <= 1)))
                 np.testing.assert_allclose(observation[:3], (0, 1, 1))
-                np.testing.assert_allclose(observation[3:6], (-1, 1, 1))
+                np.testing.assert_allclose(observation[3:6], (-1, -1, 1))
                 self.assertAlmostEqual(observation[6], -0.5)
                 np.testing.assert_array_equal(observation[7:10], 0)
                 np.testing.assert_array_equal(observation[10:15], (0, 1, 0, 1, 0))
@@ -77,10 +77,10 @@ class ObservationTests(unittest.TestCase):
             observation = self.builder.observe(drone, lidar, mission)
 
         np.testing.assert_allclose(observation[:3], np.asarray(mission.start_position) / (200, 200, 50))
-        np.testing.assert_allclose(observation[3:6], (0.5, 0, -0.5))
+        np.testing.assert_allclose(observation[3:6], (0, -2.5 / 3, -1), atol=1e-6)
         self.assertAlmostEqual(observation[6], 0.5)
         np.testing.assert_allclose(observation[7:10],
-                                   (np.asarray(mission.target) - mission.start_position) / (200, 200, 50))
+                                   (np.array(((0, 1, 0), (-1, 0, 0), (0, 0, 1))) @ (np.asarray(mission.target) - mission.start_position)) / 10, atol=1e-6)
         self.assertAlmostEqual(observation[107], 5 / 30)
         self.assertEqual(observation[108], 1)
         self.assertEqual(observation[109], 0)

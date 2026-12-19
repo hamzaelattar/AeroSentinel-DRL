@@ -17,6 +17,9 @@ class RewardCoefficients:
     time: float
     energy: float
     proximity_threshold_m: float
+    smoothness: float = 0.0
+    stall: float = 0.0
+    proximity_per_second: bool = False
 
     def __post_init__(self):
         for field in fields(self):
@@ -48,6 +51,10 @@ class RewardCalculator:
     def coefficients(self):
         return self._coefficients
 
+    @property
+    def rewarded_waypoints(self):
+        return len(self._rewarded_waypoints)
+
     def reset(self):
         """Clear episode progress while keeping the experiment coefficients."""
         self._rewarded_waypoints = set()
@@ -57,8 +64,9 @@ class RewardCalculator:
         self, *, previous_position, current_position, waypoint, completed_patrols,
         reached_waypoint_id=None, collision=False, nearest_obstacle_m=float("inf"),
         boundary_violation=False, elapsed_seconds=1.0, energy_consumed_wh=0.0,
+        proximity_seconds=None, tracking_error=0.0, stalled=False,
     ):
-        """Return (total reward, eight weighted components).
+        """Return (total reward, weighted components).
 
         Measure progress towards the target active before the movement. A reached
         waypoint has a stable occurrence ID, for example (cycle, street index,
@@ -74,6 +82,12 @@ class RewardCalculator:
             raise ValueError("Completed patrol count must be a nondecreasing integer.")
         if not isfinite(elapsed_seconds) or elapsed_seconds < 0 or not isfinite(energy_consumed_wh):
             raise ValueError("Elapsed time and energy must be finite, with nonnegative elapsed time.")
+
+        if not isfinite(tracking_error) or tracking_error < 0:
+            raise ValueError("Tracking error must be finite and nonnegative.")
+        duration = elapsed_seconds if proximity_seconds is None else proximity_seconds
+        if not isfinite(duration) or duration < 0:
+            raise ValueError("Proximity duration must be finite and nonnegative.")
 
         weights = self.coefficients
         progress_m = 0.0
@@ -95,11 +109,15 @@ class RewardCalculator:
             "waypoint": weights.waypoint if new_waypoint else 0.0,
             "patrol": weights.patrol * new_patrols,
             "collision": -weights.collision if collision else 0.0,
-            "proximity": -weights.proximity * proximity,
+            "proximity": -weights.proximity * proximity * (duration if weights.proximity_per_second else 1),
             "boundary": -weights.boundary if boundary_violation else 0.0,
             "time": -weights.time * elapsed_seconds,
             "energy": -weights.energy * max(0.0, energy_consumed_wh),
         }
+        if weights.smoothness:
+            components["smoothness"] = -weights.smoothness * tracking_error
+        if weights.stall:
+            components["stall"] = -weights.stall if stalled else 0.0
         total = fsum(components.values())
         if not isfinite(total):
             raise ValueError("Reward must be finite.")

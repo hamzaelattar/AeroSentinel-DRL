@@ -1,4 +1,4 @@
-from math import fsum, isfinite
+from math import atan2, dist, fsum, isfinite, pi
 from pathlib import Path
 
 import gymnasium as gym
@@ -8,7 +8,7 @@ import yaml
 
 from environment.city_generator import generate_city
 from environment.drone import Drone
-from environment.observations import OBSERVATION_SIZE, ObservationBuilder
+from environment.observations import OBSERVATION_SIZE, ObservationBuilder, heading_rotation
 from environment.rewards import RewardCalculator
 from environment.sensors import Lidar3D
 from environment.simulation import CitySimulation
@@ -43,6 +43,17 @@ class DroneEnv(gym.Env):
         if not np.all(np.isfinite(self.action_limits)) or np.any(self.action_limits <= 0):
             raise ValueError("Action limits must be finite and positive.")
 
+        self.navigation = flight.get("navigation", "direct")
+        if self.navigation not in ("direct", "residual"):
+            raise ValueError("Navigation must be direct or residual.")
+        self.reference_gain = float(flight.get("reference_gain", 1.5))
+        self.reference_speed = float(flight.get("reference_speed_m_s", 2.2))
+        self.residual_limits = np.asarray(flight.get("residual_limits", self.action_limits), dtype=float)
+        if (self.residual_limits.shape != (4,) or not np.all(np.isfinite(self.residual_limits))
+                or np.any(self.residual_limits <= 0) or not isfinite(self.reference_gain)
+                or self.reference_gain <= 0 or not isfinite(self.reference_speed) or self.reference_speed <= 0):
+            raise ValueError("Reference and residual limits must be finite and positive.")
+
         self.min_altitude = flight["min_altitude_m"]
         self.max_altitude = flight["max_altitude_m"]
         patrol_altitude = config["mission"]["patrol_altitude_m"]
@@ -54,6 +65,10 @@ class DroneEnv(gym.Env):
         self.physics_steps_per_action = settings["physics_steps_per_action"]
         self.max_episode_steps = settings["max_episode_steps"]
         self.patrol_cycles = settings["patrol_cycles"]
+        self.stall_timeout = float(settings.get("stall_timeout_s", 0))
+        self.stall_progress = float(settings.get("stall_progress_m", 0.5))
+        if not isfinite(self.stall_timeout) or self.stall_timeout < 0 or not isfinite(self.stall_progress) or self.stall_progress <= 0:
+            raise ValueError("Stall settings must be finite, with positive progress threshold.")
         if not isfinite(self.physics_timestep) or self.physics_timestep <= 0:
             raise ValueError("The physics timestep must be finite and positive.")
         for value in (self.physics_steps_per_action, self.max_episode_steps, self.patrol_cycles):
@@ -116,6 +131,12 @@ class DroneEnv(gym.Env):
         self.rewards.reset()
         self.episode_steps = 0
         self.physics_steps = 0
+        self.total_reward_components = {}
+        self.recharge_count = 0
+        self._stall_key = None
+        self._stall_best_distance = float("inf")
+        self._stall_last_progress = 0.0
+        self.last_command = np.zeros(4)
 
         try:
             mode = "GUI" if self.render_mode == "human" else "DIRECT"
@@ -146,6 +167,49 @@ class DroneEnv(gym.Env):
     def _patrol_waypoint_id(self):
         return (self.mission.completed_patrols, self.mission.patrol_edge_index, self.mission.patrol_waypoint_index)
 
+    def _command(self, action):
+        action = np.clip(action, -1, 1)
+        if self.mission.state == MissionState.CHARGING:
+            return np.zeros(4)
+        if self.navigation == "direct":
+            return action * self.action_limits
+        position, orientation = p.getBasePositionAndOrientation(
+            self.drone.body_id, physicsClientId=self.drone.client_id)
+        yaw = p.getEulerFromQuaternion(orientation)[2]
+        rotation = heading_rotation(yaw)
+        target = self.mission.target
+        offset = np.zeros(3) if target is None else np.asarray(target) - position
+        reference = self.reference_gain * offset
+        horizontal_speed = np.linalg.norm(reference[:2])
+        if horizontal_speed > self.reference_speed:
+            reference[:2] *= self.reference_speed / horizontal_speed
+        heading_error = 0.0
+        if np.linalg.norm(offset[:2]) > self.mission.arrival_tolerance:
+            heading_error = (atan2(offset[1], offset[0]) - yaw + pi) % (2 * pi) - pi
+        reference_yaw = np.clip(heading_error, -self.action_limits[3], self.action_limits[3])
+        # The policy uses the same heading-aligned axes as the LiDAR.
+        correction = action * self.residual_limits
+        command = np.append(reference + rotation @ correction[:3], reference_yaw + correction[3])
+        command = np.clip(command, -self.action_limits, self.action_limits)
+        horizontal_speed = np.linalg.norm(command[:2])
+        if horizontal_speed > self.action_limits[0]:
+            command[:2] *= self.action_limits[0] / horizontal_speed
+        return command
+
+    def _stalled(self):
+        target = self.mission.target
+        now = self.physics_steps * self.physics_timestep
+        if not self.stall_timeout or target is None or self.mission.state == MissionState.CHARGING:
+            self._stall_key = None
+            return False
+        key = (self.mission.state, tuple(target))
+        distance = dist(self.mission.position, target)
+        if key != self._stall_key or distance <= self._stall_best_distance - self.stall_progress:
+            self._stall_key = key
+            self._stall_best_distance = distance
+            self._stall_last_progress = now
+        return now - self._stall_last_progress >= self.stall_timeout
+
     def _terminal_reason(self, collision, boundary):
         if collision:
             return "collision"
@@ -164,6 +228,9 @@ class DroneEnv(gym.Env):
             "city_seed": self.city_seed,
             "mission_state": self.mission.state.value,
             "coverage": self.mission.coverage,
+            "waypoints_reached": self.rewards.rewarded_waypoints,
+            "recharges": self.recharge_count,
+            "episode_reward_components": dict(self.total_reward_components),
             "completed_patrols": self.mission.completed_patrols,
             "remaining_energy_wh": self.mission.battery.remaining_energy,
             "remaining_range_m": self.mission.battery.remaining_range,
@@ -181,7 +248,14 @@ class DroneEnv(gym.Env):
         action = np.asarray(action, dtype=float)
         if action.shape != (4,) or not np.all(np.isfinite(action)):
             raise ValueError("Action must contain four finite values.")
-        command = np.clip(action, -1, 1) * self.action_limits
+        command = self._command(action)
+        self.last_command = command.copy()
+        velocity, _ = p.getBaseVelocity(self.drone.body_id, physicsClientId=self.drone.client_id)
+        # Penalize abrupt commands relative to measured motion, which is part of the observation.
+        tracking_error = float(np.mean(((command[:3] - velocity) / self.action_limits[:3]) ** 2))
+        if self.mission.state == MissionState.CHARGING:
+            tracking_error = 0.0
+        start_physics_steps = self.physics_steps
 
         client = self.simulation.client_id
         components = {}
@@ -210,6 +284,7 @@ class DroneEnv(gym.Env):
             boundary = self._out_of_bounds(position)
             self.mission.update(position, self.physics_timestep)
             if previous_state != MissionState.CHARGING and self.mission.state == MissionState.CHARGING:
+                self.recharge_count += 1
                 # Ideal docking arrests velocity at the confirmed arrival point.
                 p.resetBaseVelocity(self.drone.body_id, (0, 0, 0), (0, 0, 0), physicsClientId=client)
 
@@ -218,6 +293,9 @@ class DroneEnv(gym.Env):
                 reached_waypoint = previous_waypoint
 
             reason = self._terminal_reason(collision, boundary)
+            stalled = reason is None and self._stalled()
+            if stalled:
+                reason = "stalled"
             last_substep = index == self.physics_steps_per_action - 1 or reason is not None
             nearest_obstacle = float("inf")
             if last_substep:
@@ -232,6 +310,8 @@ class DroneEnv(gym.Env):
                 completed_patrols=self.mission.completed_patrols, reached_waypoint_id=reached_waypoint,
                 collision=collision, nearest_obstacle_m=nearest_obstacle, boundary_violation=boundary,
                 elapsed_seconds=self.physics_timestep,
+                proximity_seconds=(self.physics_steps - start_physics_steps) * self.physics_timestep if last_substep else 0.0,
+                tracking_error=tracking_error if last_substep else 0.0, stalled=stalled,
                 energy_consumed_wh=energy_before - self.mission.battery.remaining_energy,
             )
             for name, value in step_components.items():
@@ -239,6 +319,8 @@ class DroneEnv(gym.Env):
             if reason is not None:
                 break
 
+        for name, value in components.items():
+            self.total_reward_components[name] = self.total_reward_components.get(name, 0.0) + value
         terminated = reason is not None
         truncated = not terminated and self.episode_steps >= self.max_episode_steps
         if truncated:

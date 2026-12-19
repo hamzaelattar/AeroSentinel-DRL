@@ -63,12 +63,13 @@ class DroneEnvTests(unittest.TestCase):
             env.step(np.zeros(4, dtype=np.float32))
 
     def test_actions_are_clipped_and_scaled_to_physical_limits(self):
+        self.settings["flight"]["navigation"] = "direct"
         env = self.make_env()
         with patch.object(env.drone, "apply_velocity_control", wraps=env.drone.apply_velocity_control) as control:
             observation, reward, terminated, truncated, info = env.step(np.array((2, -2, 0.5, -1)))
         self.assertEqual(control.call_count, 2)
         for call in control.call_args_list:
-            np.testing.assert_allclose(call.args, (5, -5, 1.5, -1.5))
+            np.testing.assert_allclose(call.args, (3, -3, 0.75, -0.8))
         self.assertTrue(env.observation_space.contains(observation))
         self.assertIsInstance(reward, float)
         self.assertFalse(terminated)
@@ -77,6 +78,18 @@ class DroneEnvTests(unittest.TestCase):
         self.assertAlmostEqual(sum(info["reward_components"].values()), reward)
         with self.assertRaises(ValueError):
             env.step(np.array((0, 0, np.nan, 0)))
+
+    def test_stall_terminates_without_repeated_penalty(self):
+        self.settings["flight"]["navigation"] = "direct"
+        self.settings["environment"]["stall_timeout_s"] = 0.01
+        env = self.make_env()
+        _, _, terminated, truncated, _ = env.step(np.zeros(4))
+        self.assertFalse(terminated or truncated)
+        _, _, terminated, truncated, info = env.step(np.zeros(4))
+        self.assertTrue(terminated)
+        self.assertFalse(truncated)
+        self.assertEqual(info["end_reason"], "stalled")
+        self.assertEqual(info["reward_components"]["stall"], -25)
 
     def test_time_limit_truncates_and_reset_recovers(self):
         self.settings["environment"]["max_episode_steps"] = 2
@@ -107,7 +120,7 @@ class DroneEnvTests(unittest.TestCase):
         self.assertTrue(terminated)
         self.assertFalse(truncated)
         self.assertEqual(info["end_reason"], "collision")
-        self.assertEqual(info["reward_components"]["collision"], -200)
+        self.assertEqual(info["reward_components"]["collision"], -150)
         self.assertTrue(env.observation_space.contains(observation))
 
     def test_boundary_violation_terminates(self):
@@ -134,7 +147,7 @@ class DroneEnvTests(unittest.TestCase):
         env = self.make_env()
         _, _, terminated, truncated, info = self.arrive_at_target(env)
         self.assertFalse(terminated or truncated)
-        self.assertEqual(info["reward_components"]["waypoint"], 20)
+        self.assertEqual(info["reward_components"]["waypoint"], 25)
 
         _, _, terminated, truncated, info = env.step(np.zeros(4))
         self.assertFalse(terminated or truncated)

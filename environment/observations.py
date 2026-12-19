@@ -1,4 +1,4 @@
-from math import isfinite, pi
+from math import cos, isfinite, pi, sin
 from pathlib import Path
 
 import numpy as np
@@ -25,15 +25,24 @@ def _finite_vector(values, size, name):
     return vector
 
 
+def heading_rotation(yaw):
+    """Rotate heading-aligned vectors into world coordinates (roll/pitch ignored)."""
+    c, s = cos(yaw), sin(yaw)
+    return np.array(((c, -s, 0), (s, c, 0), (0, 0, 1)))
+
+
 class ObservationBuilder:
     """Build a fixed-order float32 vector whose components are bounded by [-1, 1]."""
 
-    def __init__(self, city_size, altitude_scale, velocity_scale, lidar_max_range, full_battery_range):
+    def __init__(self, city_size, altitude_scale, velocity_scale, lidar_max_range, full_battery_range,
+                 waypoint_scale=None, local_frame=False):
         self._position_scale = np.array((city_size, city_size, altitude_scale), dtype=float)
+        self._waypoint_scale = self._position_scale if waypoint_scale is None else np.full(3, waypoint_scale, dtype=float)
+        self.local_frame = local_frame
         self._velocity_scale = _finite_vector(velocity_scale, 3, "Velocity scale")
         self._lidar_max_range = float(lidar_max_range)
         self._full_battery_range = float(full_battery_range)
-        scales = (*self._position_scale, *self._velocity_scale, self._lidar_max_range, self._full_battery_range)
+        scales = (*self._position_scale, *self._waypoint_scale, *self._velocity_scale, self._lidar_max_range, self._full_battery_range)
         if any(not isfinite(scale) or scale <= 0 for scale in scales):
             raise ValueError("Observation scales must be finite and positive.")
 
@@ -54,10 +63,12 @@ class ObservationBuilder:
             velocity_scale=settings["velocity_scale_m_s"],
             lidar_max_range=drone["lidar"]["max_range"],
             full_battery_range=battery["capacity_wh"] / battery["energy_per_meter"],
+            waypoint_scale=settings.get("waypoint_scale_m"),
+            local_frame=settings.get("local_frame", False),
         )
 
     def build(self, position, velocity, yaw, waypoint, lidar_distances, remaining_range_m, station_distance_m):
-        """Normalize world-frame position, velocity, target offset and raw metric distances.
+        """Normalize position, velocity, target offset and raw metric distances.
 
         A missing target gives a zero offset. An inaccessible station uses -1,
         distinct from reachable distances normalized to [0, 1].
@@ -68,6 +79,10 @@ class ObservationBuilder:
             raise ValueError("Yaw and remaining battery range must be finite.")
 
         relative = np.zeros(3) if waypoint is None else _finite_vector(waypoint, 3, "Waypoint") - position
+        if self.local_frame:
+            world_to_heading = heading_rotation(yaw).T
+            velocity = world_to_heading @ velocity
+            relative = world_to_heading @ relative
         lidar = _vector(lidar_distances, LIDAR_SIZE, "LiDAR")
         # Positive infinity represents no return. Invalid readings are treated conservatively.
         lidar = np.nan_to_num(lidar, nan=0.0, posinf=self._lidar_max_range, neginf=0.0)
@@ -82,7 +97,7 @@ class ObservationBuilder:
             np.clip(position / self._position_scale, 0, 1),           # 0:3
             np.clip(velocity / self._velocity_scale, -1, 1),          # 3:6
             (yaw / pi,),                                             # 6
-            np.clip(relative / self._position_scale, -1, 1),         # 7:10
+            np.clip(relative / self._waypoint_scale, -1, 1),         # 7:10
             np.clip(lidar / self._lidar_max_range, 0, 1),             # 10:108
             (np.clip(remaining_range_m / self._full_battery_range, 0, 1), station),  # 108:110
         )).astype(np.float32)

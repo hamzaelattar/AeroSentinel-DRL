@@ -39,6 +39,19 @@ class CurriculumTests(unittest.TestCase):
                 self.assertTrue(env.observation_space.contains(observation))
                 env.close()
 
+    def test_reference_navigation_completes_short_patrol(self):
+        env = self.make_env(self.stages[0])
+        for seed in (42, 43, 44, 45):
+            env.reset(seed=seed)
+            self.assertAlmostEqual(np.linalg.norm(np.asarray(env.mission.target) - env.mission.position), 8)
+            for _ in range(env.max_episode_steps):
+                _, _, terminated, truncated, info = env.step(np.zeros(4))
+                if terminated or truncated:
+                    break
+            self.assertTrue(info["is_success"])
+            self.assertEqual(info["waypoints_reached"], 2)
+            self.assertEqual(info["coverage"], 1.0)
+
     def test_varied_city_uses_episode_seed_and_regular_city_is_fixed(self):
         regular = self.make_env(self.stages[2])
         regular.reset(seed=42)

@@ -1,5 +1,6 @@
 import argparse
 import csv
+from itertools import count
 import time
 from pathlib import Path
 
@@ -22,6 +23,12 @@ def checkpoint_environment(checkpoint, timesteps, render_mode=None):
     stages, obstacles, street_width = load_curriculum(snapshot / "curriculum.yaml")
     boundaries = np.cumsum(run["settings"]["stage_timesteps"])
     index = min(int(np.searchsorted(boundaries, timesteps, side="left")), len(stages) - 1)
+    progress_path = run_dir / "curriculum_progress.yaml"
+    if progress_path.exists():
+        with progress_path.open(encoding="utf-8") as file:
+            history = yaml.safe_load(file) or []
+        passed = [entry for entry in history if entry["passed"] and entry["timesteps"] < timesteps]
+        index = min(len(passed), len(stages) - 1)
     env = CurriculumDroneEnv(
         stages[index], obstacles, street_width, render_mode=render_mode,
         city_config_path=snapshot / "city.yaml", drone_config_path=snapshot / "drone.yaml",
@@ -69,60 +76,99 @@ def _plot_trace(env, rows, path, label):
     plt.close(fig)
 
 
-def preview(env, predict, output_dir, label, seed=42, max_steps=300, show=False, hold=False):
-    """Record the actual selected actions of a policy during a fresh rollout."""
+def preview(env, predict, output_dir, label, seed=42, max_steps=300, show=False, hold=False,
+            follow_camera=True):
+    """Record policy actions during a bounded or terminal-only rollout."""
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    unbounded = max_steps is None
+    if unbounded:
+        env.max_episode_steps = float("inf")
+    elif max_steps <= 0:
+        raise ValueError("Preview steps must be positive.")
+
     observation, _ = env.reset(seed=seed)
     client = env.simulation.client_id
     previous = env.mission.position
     trajectory = []
     text_id = -1
     target_id = -1
-    reason = "preview_limit"
+    reason = "window_closed" if unbounded else "preview_limit"
     period = env.physics_steps_per_action * env.physics_timestep
+    steps = count() if unbounded else range(max_steps)
+    recorded = 0
+    coverage = 0.0
 
+    print("Live simulation: no time limit." if unbounded else f"Preview: at most {max_steps} actions.", flush=True)
     try:
-        for step in range(max_steps):
-            action = np.asarray(predict(observation), dtype=float)
-            command = np.clip(action, -1, 1) * env.action_limits
-            observation, reward, terminated, truncated, info = env.step(action)
-            position = env.mission.position
-            target = env.mission.target
-            trajectory.append({
-                "step": step + 1, "time_s": info["elapsed_seconds"],
-                "action_vx": action[0], "action_vy": action[1], "action_vz": action[2], "action_yaw": action[3],
-                "vx_m_s": command[0], "vy_m_s": command[1], "vz_m_s": command[2],
-                "yaw_rate_rad_s": command[3], "x_m": position[0], "y_m": position[1], "z_m": position[2],
-                "reward": reward, "coverage": info["coverage"], "state": info["mission_state"],
-            })
+        with (output_dir / "actions.csv").open("w", encoding="utf-8", newline="") as file:
+            writer = None
+            for step in steps:
+                if show and not p.isConnected(physicsClientId=client):
+                    reason = "window_closed"
+                    break
 
-            if show:
-                p.addUserDebugLine(previous, position, (0.15, 0.65, 1), lineWidth=2, physicsClientId=client)
-                p.resetDebugVisualizerCamera(32, 35, -55, position, physicsClientId=client)
-                if target is not None:
-                    target_id = p.addUserDebugLine(
-                        position, target, (0.15, 0.85, 0.25), lineWidth=2,
-                        replaceItemUniqueId=target_id, physicsClientId=client,
+                action = np.asarray(predict(observation), dtype=float)
+                observation, reward, terminated, truncated, info = env.step(action)
+                command = env.last_command
+                position = env.mission.position
+                target = env.mission.target
+                row = {
+                    "step": step + 1, "time_s": info["elapsed_seconds"],
+                    "action_vx": action[0], "action_vy": action[1], "action_vz": action[2], "action_yaw": action[3],
+                    "vx_m_s": command[0], "vy_m_s": command[1], "vz_m_s": command[2],
+                    "yaw_rate_rad_s": command[3], "x_m": position[0], "y_m": position[1], "z_m": position[2],
+                    "reward": reward, "coverage": info["coverage"], "state": info["mission_state"],
+                }
+                if writer is None:
+                    writer = csv.DictWriter(file, fieldnames=list(row))
+                    writer.writeheader()
+                writer.writerow(row)
+                recorded += 1
+                coverage = info["coverage"]
+                if recorded % 10 == 0:
+                    file.flush()
+                if not unbounded:
+                    trajectory.append(row)
+
+                if show:
+                    # Limit the number of persistent trail lines in an unlimited session.
+                    p.addUserDebugLine(
+                        previous, position, (0.15, 0.65, 1), lineWidth=2,
+                        lifeTime=30 if unbounded else 0, physicsClientId=client,
                     )
-                text = f"vx {command[0]:+.2f}  vy {command[1]:+.2f}  vz {command[2]:+.2f}  yaw {command[3]:+.2f}"
-                text_id = p.addUserDebugText(
-                    text, (position[0], position[1], position[2] + 3),
-                    textColorRGB=(1, 1, 0.25), textSize=1.25, replaceItemUniqueId=text_id, physicsClientId=client,
-                )
-                time.sleep(period)
-            previous = position
-            if terminated or truncated:
-                reason = info["end_reason"]
-                break
+                    keys = p.getKeyboardEvents(physicsClientId=client)
+                    if any(keys.get(key, 0) & p.KEY_WAS_TRIGGERED for key in (ord("f"), ord("F"))):
+                        follow_camera = not follow_camera
+                        print(f"Camera follow: {follow_camera}", flush=True)
+                    if follow_camera:
+                        p.resetDebugVisualizerCamera(32, 35, -55, position, physicsClientId=client)
+                    if target is not None:
+                        target_id = p.addUserDebugLine(
+                            position, target, (0.15, 0.85, 0.25), lineWidth=2,
+                            replaceItemUniqueId=target_id, physicsClientId=client,
+                        )
+                    text = f"vx {command[0]:+.2f}  vy {command[1]:+.2f}  vz {command[2]:+.2f}  yaw {command[3]:+.2f}"
+                    if terminated:
+                        text = f"Mission ended: {info['end_reason']}"
+                    text_id = p.addUserDebugText(
+                        text, (position[0], position[1], position[2] + 3),
+                        textColorRGB=(1, 1, 0.25), textSize=1.25,
+                        replaceItemUniqueId=text_id, physicsClientId=client,
+                    )
+                    time.sleep(period)
+                previous = position
+                if terminated or truncated:
+                    reason = info["end_reason"]
+                    break
+    except KeyboardInterrupt:
+        reason = "interrupted"
+        raise
     finally:
         if trajectory:
-            with (output_dir / "actions.csv").open("w", encoding="utf-8", newline="") as file:
-                writer = csv.DictWriter(file, fieldnames=list(trajectory[0]))
-                writer.writeheader()
-                writer.writerows(trajectory)
             _plot_trace(env, trajectory, output_dir / "actions.png", label)
-            print(f"Steps: {len(trajectory)} | End: {reason} | Coverage: {trajectory[-1]['coverage']:.1%}", flush=True)
+        if recorded:
+            print(f"Steps: {recorded} | End: {reason} | Coverage: {coverage:.1%}", flush=True)
             print(f"Action trace: {output_dir / 'actions.csv'}", flush=True)
 
     if show and hold:
@@ -133,9 +179,12 @@ def preview(env, predict, output_dir, label, seed=42, max_steps=300, show=False,
 def main():
     parser = argparse.ArgumentParser(description="Visualize a saved policy and record its actions.")
     parser.add_argument("checkpoint", type=Path)
-    parser.add_argument("--steps", type=int, default=300)
+    duration = parser.add_mutually_exclusive_group()
+    duration.add_argument("--steps", type=int, default=300)
+    duration.add_argument("--until-terminal", action="store_true", help="Disable the episode time limit for evaluation.")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--show", action="store_true")
+    parser.add_argument("--free-camera", action="store_true", help="Start with manual camera controls. Press F to toggle tracking.")
     parser.add_argument("--stochastic", action="store_true")
     parser.add_argument("--output", type=Path, default=Path("results/policy_preview"))
     args = parser.parse_args()
@@ -154,7 +203,8 @@ def main():
         preview(
             env, lambda obs: model.predict(obs, deterministic=not args.stochastic)[0],
             args.output, f"{algorithm.upper()} · {model.num_timesteps} steps · {stage}",
-            seed=args.seed, max_steps=args.steps, show=args.show, hold=args.show,
+            seed=args.seed, max_steps=None if args.until_terminal else args.steps, show=args.show, hold=args.show,
+            follow_camera=not args.free_camera,
         )
     except KeyboardInterrupt:
         pass

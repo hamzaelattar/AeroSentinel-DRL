@@ -11,32 +11,33 @@ stages:
     regular_city: true
     buildings: false
     route: edge
-    max_episode_steps: 450
+    short_route_m: 8.0
+    max_episode_steps: 200
     battery_capacity_wh: 100.0
   - name: static_obstacles
     regular_city: true
     buildings: false
     route: edge
-    max_episode_steps: 550
+    max_episode_steps: 650
     battery_capacity_wh: 100.0
     static_obstacles: 1
   - name: regular_streets
     regular_city: true
     buildings: true
     route: block
-    max_episode_steps: 800
+    max_episode_steps: 1100
     battery_capacity_wh: 100.0
   - name: varied_cities
     regular_city: false
     buildings: true
     route: block
-    max_episode_steps: 1000
+    max_episode_steps: 1300
     battery_capacity_wh: 100.0
   - name: dynamic_obstacles_and_noise
     regular_city: false
     buildings: true
     route: block
-    max_episode_steps: 1200
+    max_episode_steps: 1500
     battery_capacity_wh: 100.0
     static_obstacles: 1
     dynamic_obstacles: 2
@@ -45,7 +46,7 @@ stages:
     regular_city: false
     buildings: true
     route: city
-    max_episode_steps: 30000
+    max_episode_steps: 60000
     battery_capacity_wh: null   # Use the actual battery capacity and reserve from drone.yaml
     static_obstacles: 3
     dynamic_obstacles: 4
