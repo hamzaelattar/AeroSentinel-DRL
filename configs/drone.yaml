@@ -1,0 +1,13 @@
+drone:
+  mass: 1.0        # kg
+  radius: 0.25     # Collision radius in m
+
+controller:
+  velocity_gain: 5.0
+  max_acceleration: 8.0          # m/s², before gravity compensation
+  attitude_gain: 20.0
+  angular_velocity_gain: 8.0
+  max_angular_acceleration: 24.0 # rad/s²
+
+lidar:
+  max_range: 30.0                # m, measured from the drone centre
