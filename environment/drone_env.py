@@ -84,6 +84,24 @@ class DroneEnv(gym.Env):
             for x, y in self.station_indices
         )
 
+    def _create_city(self):
+        return generate_city(seed=self.city_seed, config_path=self.city_config_path)
+
+    def _create_mission(self):
+        graph = self.city["graph"]
+        stations = self._station_nodes(self.city)
+        patrol_route = plan_patrol(graph, stations[0])
+        return MissionManager(graph, patrol_route, stations, config_path=self.drone_config_path)
+
+    def _reset_world_features(self):
+        """Extension point for curriculum-specific scene geometry."""
+
+    def _advance_world_features(self):
+        """Extension point for moving obstacles before each physics step."""
+
+    def _observe(self, readings=None):
+        return self.observations.observe(self.drone, self.lidar, self.mission, lidar_distances=readings)
+
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
         self.close()
@@ -93,11 +111,8 @@ class DroneEnv(gym.Env):
             city_seed = int(self.np_random.integers(0, 2**32))
         self.city_seed = int(city_seed)
 
-        self.city = generate_city(seed=self.city_seed, config_path=self.city_config_path)
-        graph = self.city["graph"]
-        stations = self._station_nodes(self.city)
-        patrol_route = plan_patrol(graph, stations[0])
-        self.mission = MissionManager(graph, patrol_route, stations, config_path=self.drone_config_path)
+        self.city = self._create_city()
+        self.mission = self._create_mission()
         self.rewards.reset()
         self.episode_steps = 0
         self.physics_steps = 0
@@ -110,11 +125,12 @@ class DroneEnv(gym.Env):
             p.setRealTimeSimulation(0, physicsClientId=client)
             self.drone = Drone(client, self.mission.start_position, config_path=self.drone_config_path)
             self.lidar = Lidar3D(self.drone)
+            self._reset_world_features()
             if self.render_mode == "human":
                 p.resetDebugVisualizerCamera(
                     self.lidar.max_range * 1.5, 35, -50, self.mission.start_position, physicsClientId=client,
                 )
-            observation = self.observations.observe(self.drone, self.lidar, self.mission)
+            observation = self._observe()
         except BaseException:
             self.close()
             raise
@@ -185,6 +201,7 @@ class DroneEnv(gym.Env):
                 self.drone.apply_velocity_control(0, 0, 0, 0)
             else:
                 self.drone.apply_velocity_control(*command)
+            self._advance_world_features()
             p.stepSimulation(physicsClientId=client)
             self.physics_steps += 1
 
@@ -227,7 +244,7 @@ class DroneEnv(gym.Env):
         if truncated:
             reason = "time_limit"
         self._needs_reset = terminated or truncated
-        observation = self.observations.observe(self.drone, self.lidar, self.mission, lidar_distances=readings)
+        observation = self._observe(readings)
         return observation, float(fsum(components.values())), terminated, truncated, self._info(reason, components)
 
     def render(self):

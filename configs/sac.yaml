@@ -1,0 +1,38 @@
+seed: 42
+device: auto                # cpu, cuda, cuda:0 or auto
+torch_num_threads: 2
+policy: MlpPolicy
+total_timesteps: 300000
+stage_timesteps: [20000, 30000, 40000, 50000, 60000, 100000]
+checkpoint_every: 10000
+eval_every: 10000
+eval_episodes: 1
+model_dir: models/sac
+log_dir: logs/sac
+resume_from: null
+
+hyperparameters:
+  learning_rate: 0.0003
+  buffer_size: 100000
+  learning_starts: 1000
+  batch_size: 128
+  gamma: 0.99
+  tau: 0.005
+  train_freq: 1
+  gradient_steps: 1
+  ent_coef: auto
+  policy_kwargs:
+    net_arch: [128, 128]
+
+smoke:
+  timesteps_per_stage: 32
+  episode_step_cap: 12
+  checkpoint_every: 16
+  eval_every: 16
+  eval_episodes: 1
+  hyperparameters:
+    buffer_size: 256
+    learning_starts: 4
+    batch_size: 8
+    policy_kwargs:
+      net_arch: [32, 32]

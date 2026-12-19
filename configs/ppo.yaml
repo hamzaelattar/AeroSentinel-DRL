@@ -1,0 +1,39 @@
+seed: 42
+device: cpu                 # cpu, cuda, cuda:0 or auto
+torch_num_threads: 2
+policy: MlpPolicy
+total_timesteps: 524288
+stage_timesteps: [32768, 49152, 65536, 98304, 98304, 180224]
+checkpoint_every: 8192
+eval_every: 16384
+eval_episodes: 1
+model_dir: models/ppo
+log_dir: logs/ppo            # Includes TensorBoard, evaluation archives and Monitor CSVs
+resume_from: null
+
+hyperparameters:
+  learning_rate: 0.0003
+  n_steps: 512
+  batch_size: 64
+  n_epochs: 10
+  gamma: 0.99
+  gae_lambda: 0.95
+  clip_range: 0.2
+  ent_coef: 0.005
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  policy_kwargs:
+    net_arch: [128, 128]
+
+smoke:
+  timesteps_per_stage: 32
+  episode_step_cap: 12
+  checkpoint_every: 16
+  eval_every: 16
+  eval_episodes: 1
+  hyperparameters:
+    n_steps: 16
+    batch_size: 8
+    n_epochs: 1
+    policy_kwargs:
+      net_arch: [32, 32]

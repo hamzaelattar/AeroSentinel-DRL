@@ -11,13 +11,13 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def generate_city(seed=None, config_path=None):
+def generate_city(seed=None, config_path=None, config=None):
     """Generate a seeded city with rasters indexed by [y, x] and geometry in metres."""
-    if config_path is None:
-        config_path = ROOT / "configs" / "city.yaml"
-
-    with open(config_path, encoding="utf-8") as file:
-        config = yaml.safe_load(file)
+    if config is None:
+        if config_path is None:
+            config_path = ROOT / "configs" / "city.yaml"
+        with open(config_path, encoding="utf-8") as file:
+            config = yaml.safe_load(file)
 
     size = config["world"]["size"]
     resolution = config["world"]["resolution"]
