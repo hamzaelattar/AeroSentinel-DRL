@@ -20,12 +20,19 @@ class RewardCoefficients:
     smoothness: float = 0.0
     stall: float = 0.0
     proximity_per_second: bool = False
+    dangerous_speed: float = 0.0
+    penalize_monitored_risk: bool = False
+    altitude: float = 0.0
+    altitude_tolerance_m: float = 0.0
+    scale: float = 1.0
 
     def __post_init__(self):
         for field in fields(self):
             value = getattr(self, field.name)
             if not isfinite(value) or value < 0:
                 raise ValueError(f"{field.name} must be finite and nonnegative.")
+        if self.scale <= 0:
+            raise ValueError("Reward scale must be positive.")
         if self.proximity_threshold_m <= 0:
             raise ValueError("Proximity threshold must be positive.")
 
@@ -64,7 +71,7 @@ class RewardCalculator:
         self, *, previous_position, current_position, waypoint, completed_patrols,
         reached_waypoint_id=None, collision=False, nearest_obstacle_m=float("inf"),
         boundary_violation=False, elapsed_seconds=1.0, energy_consumed_wh=0.0,
-        proximity_seconds=None, tracking_error=0.0, stalled=False,
+        proximity_seconds=None, tracking_error=0.0, stalled=False, dangerous_speed=0.0,
     ):
         """Return (total reward, weighted components).
 
@@ -83,6 +90,8 @@ class RewardCalculator:
         if not isfinite(elapsed_seconds) or elapsed_seconds < 0 or not isfinite(energy_consumed_wh):
             raise ValueError("Elapsed time and energy must be finite, with nonnegative elapsed time.")
 
+        if not isfinite(dangerous_speed) or not 0 <= dangerous_speed <= 1:
+            raise ValueError("Unsafe speed request must be normalized to [0, 1].")
         if not isfinite(tracking_error) or tracking_error < 0:
             raise ValueError("Tracking error must be finite and nonnegative.")
         duration = elapsed_seconds if proximity_seconds is None else proximity_seconds
@@ -118,6 +127,15 @@ class RewardCalculator:
             components["smoothness"] = -weights.smoothness * tracking_error
         if weights.stall:
             components["stall"] = -weights.stall if stalled else 0.0
+        if weights.dangerous_speed:
+            components["dangerous_speed"] = -weights.dangerous_speed * dangerous_speed * duration
+        if weights.altitude:
+            # No penalty inside the preferred corridor. Excursions remain possible.
+            error = abs(current[2] - target[2]) if waypoint is not None else 0.0
+            excess = max(0.0, error - weights.altitude_tolerance_m)
+            components["altitude"] = -weights.altitude * excess ** 2 * elapsed_seconds
+        if weights.scale != 1.0:
+            components = {name: value * weights.scale for name, value in components.items()}
         total = fsum(components.values())
         if not isfinite(total):
             raise ValueError("Reward must be finite.")

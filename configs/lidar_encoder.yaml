@@ -1,0 +1,3 @@
+# Optional separate feature branches before the actor and critic LSTMs.
+lidar_layers: [128, 64]
+navigation_layers: [32]

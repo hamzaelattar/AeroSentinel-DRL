@@ -79,6 +79,30 @@ class DroneEnvTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             env.step(np.array((0, 0, np.nan, 0)))
 
+    def test_monitor_records_risk_without_changing_control_or_reward(self):
+        guard = self.settings["flight"]["obstacle_avoidance"]
+        guard["mode"] = "disabled"
+        baseline = self.make_env()
+        action = np.zeros(4)
+        expected = baseline._command(action)
+        obs, reward, *_ = baseline.step(action)
+
+        guard["mode"] = "monitor"
+        env = self.make_env()
+        # Place a synthetic LiDAR return directly on the reference path.
+        direction = expected[:3] / np.linalg.norm(expected[:3])
+        env.avoidance.record(0, [direction], [0.6], env.lidar.max_range)
+        observed, actual_reward, _, _, info = env.step(action)
+        self.assertGreater(info["safety_risk"], 0)
+        self.assertEqual(info["risky_commands"], 1)
+        self.assertEqual(info["safety_interventions"], 0)
+        np.testing.assert_allclose(env.last_requested_command, expected)
+        np.testing.assert_allclose(env.last_command, expected)
+        np.testing.assert_allclose(observed, obs)
+        self.assertAlmostEqual(actual_reward, reward)
+        _, info = env.reset(seed=42)
+        self.assertEqual(info["risky_commands"], 0)
+
     def test_stall_terminates_without_repeated_penalty(self):
         self.settings["flight"]["navigation"] = "direct"
         self.settings["environment"]["stall_timeout_s"] = 0.01

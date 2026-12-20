@@ -1,0 +1,9 @@
+# Install PyBullet separately with conda-forge on Windows (see README).
+numpy
+networkx
+matplotlib
+pyyaml
+gymnasium
+stable-baselines3==2.9.2
+sb3-contrib==2.9.2
+tensorboard

@@ -2,8 +2,8 @@ seed: 42
 device: cuda                # cpu, cuda, cuda:0 or auto
 torch_num_threads: 2
 policy: MlpPolicy
-total_timesteps: 524288
-stage_timesteps: [32768, 49152, 65536, 98304, 98304, 180224]
+total_timesteps: 884736
+stage_timesteps: [32768, 49152, 65536, 98304, 65536, 65536, 98304, 131072, 98304, 180224]
 checkpoint_every: 8192
 eval_every: 8192
 eval_episodes: 20
@@ -15,7 +15,7 @@ log_dir: logs/ppo            # Includes TensorBoard, evaluation archives and Mon
 resume_from: null
 
 hyperparameters:
-  learning_rate: 0.0002
+  learning_rate: 0.0001
   n_steps: 1024
   batch_size: 128
   n_epochs: 5

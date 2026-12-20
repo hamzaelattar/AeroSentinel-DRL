@@ -3,7 +3,7 @@ device: auto                # cpu, cuda, cuda:0 or auto
 torch_num_threads: 2
 policy: MlpPolicy
 total_timesteps: 300000
-stage_timesteps: [20000, 30000, 40000, 50000, 60000, 100000]
+stage_timesteps: [20000, 30000, 40000, 50000, 10000, 10000, 10000, 10000, 20000, 100000]
 checkpoint_every: 10000
 eval_every: 10000
 eval_episodes: 1

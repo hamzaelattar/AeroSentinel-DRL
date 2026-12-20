@@ -1,0 +1,16 @@
+# Episode probabilities. Stage 1 trains on navigation alone.
+current_probability: 0.60
+# Split the remaining probability among previously unlocked stages.
+# At stage 5 this gives 5%, 15%, 10%, 10%, 60% in stage order.
+previous_weights:
+  navigation: 1
+  static_obstacles: 3
+  regular_streets: 2
+  varied_cities: 2
+  varied_static_obstacles: 4
+  one_slow_dynamic_obstacle: 2
+  multiple_slow_dynamic_obstacles: 2
+  dynamic_obstacles_9s: 2
+  dynamic_obstacles_7.5s: 2
+  dynamic_obstacles: 3
+  dynamic_obstacles_and_noise: 3

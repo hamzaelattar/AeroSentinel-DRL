@@ -1,0 +1,22 @@
+# Fixed coefficients for an experiment. Penalized components use a negative sign in code.
+progress: 4
+waypoint: 25
+patrol: 100
+collision: 150
+proximity: 10
+dangerous_speed: 55
+penalize_monitored_risk: true
+# Quadratic cost per second beyond 0.5 m of the nominal patrol altitude.
+altitude: 2.0
+altitude_tolerance_m: 0.5
+# Apply the same fixed scale to every component, including terminal events.
+scale: 0.01
+boundary: 50
+time: 0.3
+energy: 20
+smoothness: 0.3
+stall: 25
+proximity_per_second: true
+
+# Distance from the drone centre where the proximity penalty starts.
+proximity_threshold_m: 3.0

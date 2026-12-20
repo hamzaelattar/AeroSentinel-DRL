@@ -11,27 +11,34 @@ import yaml
 from environment.curriculum import CurriculumDroneEnv, load_curriculum
 
 
-def checkpoint_environment(checkpoint, timesteps, render_mode=None):
-    """Recreate the curriculum stage and saved environment configuration."""
+def checkpoint_environment(checkpoint, timesteps, render_mode=None, stage_number=None, scenario_run=None):
+    """Optionally share a test curriculum and city while preserving each policy's sensors."""
     checkpoint = Path(checkpoint).resolve()
     run_dir = next((parent for parent in checkpoint.parents if (parent / "run.yaml").is_file()), None)
     if run_dir is None:
         raise ValueError("Select a checkpoint from a training run.")
     with open(run_dir / "run.yaml", encoding="utf-8") as file:
         run = yaml.safe_load(file)
-    snapshot = run_dir / "config"
+    if scenario_run is not None and stage_number is None:
+        raise ValueError("A shared test curriculum requires an explicit stage.")
+    snapshot = (Path(scenario_run) if scenario_run is not None else run_dir) / "config"
     stages, obstacles, street_width = load_curriculum(snapshot / "curriculum.yaml")
-    boundaries = np.cumsum(run["settings"]["stage_timesteps"])
-    index = min(int(np.searchsorted(boundaries, timesteps, side="left")), len(stages) - 1)
+    start_index = run["settings"].get("start_stage", 1) - 1
+    boundaries = np.cumsum(run["settings"]["stage_timesteps"][start_index:])
+    index = min(start_index + int(np.searchsorted(boundaries, timesteps, side="left")), len(stages) - 1)
     progress_path = run_dir / "curriculum_progress.yaml"
     if progress_path.exists():
         with progress_path.open(encoding="utf-8") as file:
             history = yaml.safe_load(file) or []
         passed = [entry for entry in history if entry["passed"] and entry["timesteps"] < timesteps]
-        index = min(len(passed), len(stages) - 1)
+        index = min(start_index + len(passed), len(stages) - 1)
+    if stage_number is not None:
+        if not 1 <= stage_number <= len(stages):
+            raise ValueError(f"Choose a stage between 1 and {len(stages)}.")
+        index = stage_number - 1
     env = CurriculumDroneEnv(
-        stages[index], obstacles, street_width, render_mode=render_mode,
-        city_config_path=snapshot / "city.yaml", drone_config_path=snapshot / "drone.yaml",
+        stages[index], obstacles, street_width, render_mode=render_mode, validation=True,
+        city_config_path=snapshot / "city.yaml", drone_config_path=run_dir / "config" / "drone.yaml",
         rewards_config_path=snapshot / "rewards.yaml",
     )
     return env, stages[index].name
@@ -119,6 +126,9 @@ def preview(env, predict, output_dir, label, seed=42, max_steps=300, show=False,
                     "vx_m_s": command[0], "vy_m_s": command[1], "vz_m_s": command[2],
                     "yaw_rate_rad_s": command[3], "x_m": position[0], "y_m": position[1], "z_m": position[2],
                     "reward": reward, "coverage": info["coverage"], "state": info["mission_state"],
+                    "collision_type": info["collision_type"], "safety_risk": info["safety_risk"],
+                    "risky_commands": info["risky_commands"],
+                    "safety_interventions": info["safety_interventions"], "minimum_ttc_s": info["minimum_ttc_s"],
                 }
                 if writer is None:
                     writer = csv.DictWriter(file, fieldnames=list(row))
@@ -176,6 +186,22 @@ def preview(env, predict, output_dir, label, seed=42, max_steps=300, show=False,
             time.sleep(0.1)
 
 
+def episode_predictor(model, deterministic=True):
+    """Create a fresh policy memory for a single preview episode."""
+    state = None
+    episode_start = np.ones(1, dtype=bool)
+
+    def predict(observation):
+        nonlocal state
+        action, state = model.predict(
+            observation, state=state, episode_start=episode_start, deterministic=deterministic,
+        )
+        episode_start[0] = False
+        return action
+
+    return predict
+
+
 def main():
     parser = argparse.ArgumentParser(description="Visualize a saved policy and record its actions.")
     parser.add_argument("checkpoint", type=Path)
@@ -183,25 +209,29 @@ def main():
     duration.add_argument("--steps", type=int, default=300)
     duration.add_argument("--until-terminal", action="store_true", help="Disable the episode time limit for evaluation.")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--stage", type=int, help="Replay an explicit stage from the checkpoint curriculum.")
+    parser.add_argument("--scenario-run", type=Path,
+                        help="Use a saved test curriculum with --stage, keeping the model's drone settings.")
     parser.add_argument("--show", action="store_true")
     parser.add_argument("--free-camera", action="store_true", help="Start with manual camera controls. Press F to toggle tracking.")
     parser.add_argument("--stochastic", action="store_true")
     parser.add_argument("--output", type=Path, default=Path("results/policy_preview"))
     args = parser.parse_args()
 
-    from stable_baselines3 import PPO, SAC
+    # Keep the single-drone CPU preview lightweight, even if TensorFlow is installed.
+    import tensorboard.compat
+    tensorboard.compat.notf = True
+    import torch
+    torch.set_num_threads(1)
 
     checkpoint = args.checkpoint.resolve()
-    run_dir = next((parent for parent in checkpoint.parents if (parent / "run.yaml").is_file()), None)
-    if run_dir is None:
-        raise ValueError("Select a checkpoint from a training run.")
-    with open(run_dir / "run.yaml", encoding="utf-8") as file:
-        algorithm = yaml.safe_load(file)["algorithm"]
-    model = (PPO if algorithm == "ppo" else SAC).load(str(checkpoint), device="cpu")
-    env, stage = checkpoint_environment(checkpoint, model.num_timesteps, "human" if args.show else None)
+    model, algorithm = load_policy(checkpoint)
+    env, stage = checkpoint_environment(
+        checkpoint, model.num_timesteps, "human" if args.show else None, args.stage, args.scenario_run,
+    )
     try:
         preview(
-            env, lambda obs: model.predict(obs, deterministic=not args.stochastic)[0],
+            env, episode_predictor(model, deterministic=not args.stochastic),
             args.output, f"{algorithm.upper()} · {model.num_timesteps} steps · {stage}",
             seed=args.seed, max_steps=None if args.until_terminal else args.steps, show=args.show, hold=args.show,
             follow_camera=not args.free_camera,
@@ -210,6 +240,22 @@ def main():
         pass
     finally:
         env.close()
+
+
+def load_policy(checkpoint):
+    from stable_baselines3 import PPO, SAC
+
+    checkpoint = Path(checkpoint).resolve()
+    run_dir = next((parent for parent in checkpoint.parents if (parent / "run.yaml").is_file()), None)
+    if run_dir is None:
+        raise ValueError("Select a checkpoint from a training run.")
+    with open(run_dir / "run.yaml", encoding="utf-8") as file:
+        algorithm = yaml.safe_load(file)["algorithm"]
+    models = {"ppo": PPO, "sac": SAC}
+    if algorithm == "recurrent_ppo":
+        from sb3_contrib import RecurrentPPO
+        models[algorithm] = RecurrentPPO
+    return models[algorithm].load(str(checkpoint), device="cpu"), algorithm
 
 
 if __name__ == "__main__":

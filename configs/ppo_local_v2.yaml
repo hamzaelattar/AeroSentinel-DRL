@@ -1,0 +1,86 @@
+# PPO with a linear actor on pooled, short-range LiDAR features.
+seed: 744
+device: cuda
+torch_num_threads: 1
+policy: MlpPolicy
+avoidance_mode: monitor
+rewards_file: rewards_repair.yaml
+drone_overrides:
+  flight:
+    max_velocity_m_s: [2.0, 2.0, 1.5]
+    # Allow the learned vertical correction to overcome the altitude reference.
+    # Final physical speed is still clipped to +/-1.5 m/s, regardless of the action.
+    residual_limits: [2.5, 2.5, 3.0, 0.8]
+  mission:
+    static_streets: true
+local_lidar:
+  range_fraction: 0.11   # Start responding within 3.3 m for a 30 m sensor.
+  ramp_fraction: 0.05
+# Cross-entropy method on matched short routes to initialize the PPO actor.
+pretrain:
+  population: 14
+  elite: 4
+  generations: 6
+  initial_std: 0.8
+  min_std: 0.12
+  # Each occurrence receives its own random seed in every generation.
+  stages: [small_static, varied_static, slow_moving, normal_speed, slow_moving, normal_speed]
+  route_m: 24
+  max_steps: 450
+curriculum_file: curriculum_v2.yaml
+period_scale: [0.85, 1.15]
+mix:
+  current_probability: 0.40
+  practice: [normal_speed]
+  previous_weights:
+    navigation: 1
+    small_static: 4
+    varied_static: 4
+    multiple_static: 1
+    urban_static: 1
+    slow_moving: 1
+    multiple_moving: 1
+    normal_speed: 6
+    lidar_noise: 1
+total_timesteps: 163840
+stage_timesteps: [16384, 16384, 16384, 16384, 16384, 16384, 16384, 16384, 16384, 16384]
+checkpoint_every: 4096
+eval_every: 8192
+eval_episodes: 10
+curriculum_gate:
+  success_rate: 0.8
+  consecutive_evaluations: 1
+  retention_before_start: [navigation, small_static]
+  validation_seed: 620000
+  fixed_validation: true
+  retention_episodes: 5
+  retention_success_rate: 0.8
+model_dir: models/ppo
+log_dir: logs/ppo
+hyperparameters:
+  learning_rate: 0.0003
+  n_steps: 1024
+  batch_size: 128
+  n_epochs: 5
+  gamma: 0.995
+  gae_lambda: 0.95
+  clip_range: 0.2
+  ent_coef: 0.001
+  target_kl: 0.02
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  policy_kwargs:
+    net_arch:
+      pi: []
+      vf: [32, 32]
+    log_std_init: -1.7
+smoke:
+  timesteps_per_stage: 32
+  episode_step_cap: 12
+  checkpoint_every: 32
+  eval_every: 32
+  eval_episodes: 1
+  hyperparameters:
+    n_steps: 32
+    batch_size: 16
+    n_epochs: 1

@@ -4,6 +4,7 @@ waypoint: 25
 patrol: 100
 collision: 150
 proximity: 10
+dangerous_speed: 20
 boundary: 50
 time: 0.3
 energy: 20
@@ -12,4 +13,4 @@ stall: 25
 proximity_per_second: true
 
 # Distance from the drone centre where the proximity penalty starts.
-proximity_threshold_m: 2.0
+proximity_threshold_m: 3.0

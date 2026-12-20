@@ -1,0 +1,82 @@
+seed: 642
+device: cuda
+torch_num_threads: 2
+policy: MlpLstmPolicy
+avoidance_mode: monitor  # Obstacle braking disabled. Risk affects rewards only.
+reset_critic: true
+rewards_file: rewards_repair.yaml
+drone_overrides:
+  flight:
+    max_velocity_m_s: [2.0, 2.0, 1.5]
+  mission:
+    static_streets: true
+curriculum_file: curriculum_v2.yaml
+mix:
+  current_probability: 0.60
+  practice: [normal_speed]
+  previous_weights:
+    navigation: 1
+    small_static: 5
+    varied_static: 1
+    multiple_static: 1
+    urban_static: 1
+    slow_moving: 2
+    multiple_moving: 2
+    normal_speed: 6
+    lidar_noise: 3
+period_scale: [0.85, 1.15]  # Per moving obstacle, relative to its stage period.
+encoder:
+  lidar_layers: [128, 64]
+  navigation_layers: [32]
+# The pilot starts and ends at Stage 6. Later budgets are available for a separate continuation.
+total_timesteps: 368640
+stage_timesteps: [16384, 16384, 16384, 16384, 16384, 49152, 49152, 65536, 57344, 65536]
+checkpoint_every: 4096
+eval_every: 8192
+eval_episodes: 10
+curriculum_gate:
+  success_rate: 0.8
+  consecutive_evaluations: 1
+  retention_before_start: [navigation, small_static]
+  validation_seed: 620000
+  fixed_validation: true
+  retention_episodes: 5
+  retention_success_rate: 0.8
+model_dir: models/recurrent_ppo
+log_dir: logs/recurrent_ppo
+resume_from: null
+
+hyperparameters:
+  learning_rate: 0.0001
+  n_steps: 1024
+  batch_size: 128
+  n_epochs: 4
+  gamma: 0.995
+  gae_lambda: 0.95
+  clip_range: 0.2
+  ent_coef: 0.001
+  target_kl: 0.02
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  policy_kwargs:
+    n_lstm_layers: 1
+    lstm_hidden_size: 128
+    share_features_extractor: false
+    shared_lstm: false
+    enable_critic_lstm: true
+    net_arch:
+      pi: [128, 64]
+      vf: [128, 64]
+    log_std_init: -1.0
+
+# Keep the real network for the short integration check.
+smoke:
+  timesteps_per_stage: 32
+  episode_step_cap: 12
+  checkpoint_every: 32
+  eval_every: 32
+  eval_episodes: 1
+  hyperparameters:
+    n_steps: 32
+    batch_size: 16
+    n_epochs: 1

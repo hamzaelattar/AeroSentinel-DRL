@@ -1,0 +1,89 @@
+# Street widths are drawn from city.yaml even when the grid is regular.
+regular_street_width_m: 10
+obstacles:
+  radius_m: 0.6
+  amplitude_m: 2.0
+  period_s: 6.0
+
+# Randomize training episodes. Validation cycles the first post through
+# both sides and the centre on held-out city and geometry seeds.
+variation: &variation
+  radius_m: [0.35, 0.80]
+  height_above_route_m: [0.20, 1.30]
+  max_lateral_m: 1.40
+  yaw_jitter_deg: 35
+  clear_probability: 0.10
+  validation_offsets: [-1.0, -0.5, 0.0, 0.5, 1.0]
+
+stages:
+  - &edge
+    name: navigation
+    regular_city: true
+    buildings: false
+    route: edge
+    short_route_m: 8.0
+    max_episode_steps: 200
+    battery_capacity_wh: 100.0
+    reference_speed_m_s: 1.4
+    variation: *variation
+  - <<: *edge
+    name: small_static
+    short_route_m: 24.0
+    max_episode_steps: 650
+    static_obstacles: 1
+    variation:
+      <<: *variation
+      radius_m: [0.25, 0.40]
+      height_above_route_m: [0.10, 0.40]
+      max_lateral_m: 0.65
+  - <<: *edge
+    name: varied_static
+    short_route_m: 40.0
+    max_episode_steps: 850
+    static_obstacles: 1
+    reference_speed_m_s: 1.8
+  - &block
+    name: multiple_static
+    regular_city: true
+    buildings: false
+    route: block
+    max_episode_steps: 1800
+    battery_capacity_wh: 100.0
+    static_obstacles: 2
+    reference_speed_m_s: 2.0
+    variation: *variation
+  - &urban
+    <<: *block
+    name: urban_static
+    regular_city: false
+    buildings: true
+    reference_speed_m_s: 2.2
+  - <<: *urban
+    name: slow_moving
+    static_obstacles: 0
+    dynamic_obstacles: 1
+    obstacle_period_s: 12.0
+  - &moving
+    <<: *urban
+    name: multiple_moving
+    static_obstacles: 1
+    dynamic_obstacles: 2
+    obstacle_period_s: 9.0
+  - &normal
+    <<: *moving
+    name: normal_speed
+    obstacle_period_s: 6.0
+  - &noisy
+    <<: *normal
+    name: lidar_noise
+    lidar_noise_std_m: 0.15
+  - <<: *noisy
+    name: patrol_and_recharge
+    route: city
+    max_episode_steps: 60000
+    battery_capacity_wh: null
+    static_obstacles: 3
+    dynamic_obstacles: 4
+    variation:
+      <<: *variation
+      clear_probability: 0.0

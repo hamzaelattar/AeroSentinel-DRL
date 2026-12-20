@@ -1,0 +1,70 @@
+seed: 142
+device: cuda
+torch_num_threads: 2
+policy: MlpLstmPolicy
+avoidance_mode: monitor  # Log risk only. No braking or guard-based reward.
+curriculum_file: curriculum_v2.yaml
+mix:
+  current_probability: 0.85
+  previous_weights:
+    navigation: 1
+    small_static: 2
+    varied_static: 3
+    multiple_static: 2
+    urban_static: 3
+    slow_moving: 2
+    multiple_moving: 2
+    normal_speed: 3
+    lidar_noise: 3
+period_scale: [0.85, 1.15]  # Per moving obstacle, relative to its stage period.
+encoder:
+  lidar_layers: [128, 64]
+  navigation_layers: [32]
+total_timesteps: 2998272
+stage_timesteps: [32768, 262144, 262144, 294912, 327680, 262144, 327680, 393216, 360448, 475136]
+checkpoint_every: 16384
+eval_every: 16384
+eval_episodes: 20
+curriculum_gate:
+  success_rate: 0.8
+  consecutive_evaluations: 2
+  validation_seed: 300000
+  retention_episodes: 5
+  retention_success_rate: 0.8
+model_dir: models/recurrent_ppo
+log_dir: logs/recurrent_ppo
+resume_from: null
+
+hyperparameters:
+  learning_rate: 0.0001
+  n_steps: 1024
+  batch_size: 128
+  n_epochs: 5
+  gamma: 0.995
+  gae_lambda: 0.95
+  clip_range: 0.2
+  ent_coef: 0.001
+  target_kl: 0.02
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  policy_kwargs:
+    n_lstm_layers: 1
+    lstm_hidden_size: 128
+    shared_lstm: false
+    enable_critic_lstm: true
+    net_arch:
+      pi: [128, 64]
+      vf: [128, 64]
+    log_std_init: -1.0
+
+# Keep the real network for the short integration check.
+smoke:
+  timesteps_per_stage: 32
+  episode_step_cap: 12
+  checkpoint_every: 32
+  eval_every: 32
+  eval_episodes: 1
+  hyperparameters:
+    n_steps: 32
+    batch_size: 16
+    n_epochs: 1

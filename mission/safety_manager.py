@@ -18,7 +18,7 @@ class ReturnPlan:
 class SafetyManager:
     """Estimate return energy from intersections or positions along streets."""
 
-    def __init__(self, graph, station_nodes, altitude_m, max_spacing_m, reserve_wh):
+    def __init__(self, graph, station_nodes, altitude_m, max_spacing_m, reserve_wh, *, static_streets=False):
         if not isfinite(reserve_wh) or reserve_wh < 0:
             raise ValueError("Energy reserve must be finite and nonnegative.")
         self.graph = graph
@@ -26,6 +26,8 @@ class SafetyManager:
         self.altitude_m = altitude_m
         self.max_spacing_m = max_spacing_m
         self.reserve_wh = reserve_wh
+        # Opt in only for missions with fixed graph topology and edge weights.
+        self._routes = {} if static_streets else None
 
     def _projection(self, position, street):
         start, end = street
@@ -35,8 +37,22 @@ class SafetyManager:
         projection = (start[0] + fraction * dx, start[1] + fraction * dy)
         return projection, fraction
 
-    def plan_return(self, position, street=None, station_nodes=None):
-        """Plan via either endpoint of a street, including the cost of joining its centreline."""
+    def _route_from(self, node, stations):
+        key = (node, stations)
+        if self._routes is not None and key in self._routes:
+            return self._routes[key]
+
+        try:
+            path = plan_recharge(self.graph, node, stations)
+            route = (path, route_cost(self.graph, path))
+        except nx.NetworkXNoPath:
+            route = None
+        if self._routes is not None:
+            self._routes[key] = route
+        return route
+
+    def _best_route(self, position, street, station_nodes):
+        # Only the endpoint routes are fixed. Recompute the approach from the drone.
         stations = self.station_nodes if station_nodes is None else tuple(station_nodes)
         if not stations:
             return None
@@ -51,19 +67,32 @@ class SafetyManager:
         best = None
 
         for node, street_distance in ((start, fraction * weight), (end, (1 - fraction) * weight)):
-            try:
-                path = plan_recharge(self.graph, node, stations)
-            except nx.NetworkXNoPath:
+            route = self._route_from(node, stations)
+            if route is None:
                 continue
 
-            distance = entry_distance + street_distance + route_cost(self.graph, path)
-            if best is None or distance < best.distance_m:
-                if projection != path[0]:
-                    path = (projection, *path)
-                waypoints = route_to_waypoints(path, self.altitude_m, self.max_spacing_m)
-                best = ReturnPlan(path[-1], distance, waypoints)
+            path, cost = route
+            distance = entry_distance + street_distance + cost
+            if best is None or distance < best[0]:
+                best = (distance, projection, path)
 
         return best
+
+    def return_distance(self, position, street=None, station_nodes=None):
+        """Check energy needs without constructing waypoints on every physics step."""
+        best = self._best_route(position, street, station_nodes)
+        return None if best is None else best[0]
+
+    def plan_return(self, position, street=None, station_nodes=None):
+        """Plan via either endpoint of a street, including the cost of joining its centreline."""
+        best = self._best_route(position, street, station_nodes)
+        if best is None:
+            return None
+        distance, projection, path = best
+        if projection != path[0]:
+            path = (projection, *path)
+        waypoints = route_to_waypoints(path, self.altitude_m, self.max_spacing_m)
+        return ReturnPlan(path[-1], distance, waypoints)
 
     def can_reach(self, battery, distance_m):
         return battery.has_energy(battery.energy_required(distance_m))

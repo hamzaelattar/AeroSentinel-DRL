@@ -3,8 +3,9 @@ from pathlib import Path
 
 import numpy as np
 import pybullet as p
+import yaml
 
-from environment.curriculum import CurriculumDroneEnv, load_curriculum
+from environment.curriculum import CurriculumDroneEnv, load_curriculum, training_distribution
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,7 +21,7 @@ class CurriculumTests(unittest.TestCase):
         return env
 
     def test_all_stages_have_the_same_spaces_and_expected_scene_features(self):
-        expected_edges = (1, 1, 4, 4, 4, 40)
+        expected_edges = {"edge": 1, "block": 4, "city": 40}
         for index, stage in enumerate(self.stages):
             with self.subTest(stage=stage.name):
                 env = self.make_env(stage)
@@ -28,16 +29,40 @@ class CurriculumTests(unittest.TestCase):
                 self.assertTrue(env.observation_space.contains(observation))
                 self.assertEqual(env.observation_space.shape, (110,))
                 self.assertEqual(env.action_space.shape, (4,))
-                self.assertEqual(env.mission.graph.number_of_edges(), expected_edges[index])
+                self.assertEqual(env.mission.graph.number_of_edges(), expected_edges[stage.route])
                 self.assertEqual(bool(env.city["buildings"]), stage.buildings)
                 self.assertEqual(len(env.obstacles.static_ids), stage.static_obstacles)
                 self.assertEqual(len(env.obstacles.moving), stage.dynamic_obstacles)
                 self.assertEqual(info["curriculum_stage"], stage.name)
-                self.assertEqual(env.mission.battery.capacity_wh, 100 if index < 5 else 25)
+                self.assertEqual(env.mission.battery.capacity_wh, stage.battery_capacity_wh or 25)
                 observation, _, terminated, truncated, _ = env.step(np.zeros(4))
                 self.assertFalse(terminated or truncated)
                 self.assertTrue(env.observation_space.contains(observation))
                 env.close()
+
+    def test_mixed_training_samples_only_unlocked_stages_and_resets_parameters(self):
+        mix = yaml.safe_load((ROOT / "configs" / "mixed.yaml").read_text(encoding="utf-8"))
+        np.testing.assert_allclose(training_distribution(self.stages[:5], mix), [0.05, 0.15, 0.1, 0.1, 0.6])
+        unlocked = [self.stages[0], self.stages[5]]
+        env = CurriculumDroneEnv(unlocked[-1], self.obstacle_settings, self.regular_width,
+                                 training_stages=unlocked, mix=mix)
+        self.addCleanup(env.close)
+
+        def sample():
+            names = []
+            for seed in (42, None, None, None, None, None, None, None):
+                _, info = env.reset(seed=seed)
+                names.append(info["curriculum_stage"])
+                stage = env.stage
+                self.assertEqual(env.max_episode_steps, stage.max_episode_steps)
+                self.assertEqual(env.obstacle_settings["period_s"],
+                                 stage.obstacle_period_s or self.obstacle_settings["period_s"])
+                self.assertEqual(len(env.obstacles.moving), stage.dynamic_obstacles)
+            return names
+
+        first = sample()
+        self.assertEqual(set(first), {s.name for s in unlocked})
+        self.assertEqual(first, sample())
 
     def test_reference_navigation_completes_short_patrol(self):
         env = self.make_env(self.stages[0])
@@ -65,8 +90,16 @@ class CurriculumTests(unittest.TestCase):
         varied.reset(seed=43)
         self.assertFalse(np.array_equal(varied.city["height_map"], first))
 
+    def test_slow_dynamic_stage_has_its_own_motion_period(self):
+        stage = next(stage for stage in self.stages if stage.name == "one_slow_dynamic_obstacle")
+        env = self.make_env(stage)
+        env.reset(seed=42)
+        self.assertEqual(len(env.obstacles.moving), 1)
+        self.assertEqual(env.obstacles.moving[0].period_s, 12.0)
+
     def test_dynamic_obstacles_move_and_seeded_lidar_noise_is_reproducible(self):
-        env = self.make_env(self.stages[4])
+        stage = next(stage for stage in self.stages if stage.name == "dynamic_obstacles_and_noise")
+        env = self.make_env(stage)
         first, _ = env.reset(seed=42)
         client = env.simulation.client_id
         body = env.obstacles.moving[0].body_id

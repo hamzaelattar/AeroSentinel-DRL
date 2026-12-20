@@ -27,12 +27,12 @@ class RewardTests(unittest.TestCase):
         total, components = self.compute(
             current_position=(3, 0, 0), reached_waypoint_id=(0, 0, 1), completed_patrols=1,
             collision=True, nearest_obstacle_m=1, boundary_violation=True,
-            elapsed_seconds=2, energy_consumed_wh=0.25, tracking_error=0.5, stalled=True,
+            elapsed_seconds=2, energy_consumed_wh=0.25, tracking_error=0.5, stalled=True, dangerous_speed=0.5,
         )
         expected = {
             "progress": 12, "waypoint": 25, "patrol": 100, "collision": -150,
-            "proximity": -10, "boundary": -50, "time": -0.6, "energy": -5,
-            "smoothness": -0.15, "stall": -25,
+            "proximity": -40 / 3, "boundary": -50, "time": -0.6, "energy": -5,
+            "smoothness": -0.15, "stall": -25, "dangerous_speed": -20,
         }
         self.assertEqual(components.keys(), expected.keys())
         for name, value in expected.items():
@@ -51,14 +51,19 @@ class RewardTests(unittest.TestCase):
         self.assertEqual(self.compute(waypoint=None)[1]["progress"], 0)
 
     def test_proximity_penalties_and_charging_credit(self):
-        for distance, expected in ((0, -10), (1, -5), (2, 0), (5, 0), (float("inf"), 0),
+        for distance, expected in ((0, -10), (1, -20 / 3), (2, -10 / 3), (5, 0), (float("inf"), 0),
                                    (float("nan"), -10), (-1, -10)):
             with self.subTest(distance=distance):
                 _, components = self.compute(nearest_obstacle_m=distance, energy_consumed_wh=-0.5, proximity_seconds=1.0)
-                self.assertEqual(components["proximity"], expected)
+                self.assertAlmostEqual(components["proximity"], expected)
                 self.assertEqual(components["energy"], 0)
                 for name in ("collision", "proximity", "boundary", "time", "energy"):
                     self.assertLessEqual(components[name], 0)
+
+    def test_unsafe_speed_penalty_is_scaled_by_action_duration(self):
+        total, components = self.compute(dangerous_speed=0.5, proximity_seconds=0.1)
+        self.assertAlmostEqual(components["dangerous_speed"], -1.0)
+        self.assertAlmostEqual(total, -1.0)
 
     def test_waypoint_and_patrol_bonuses_are_paid_only_once_per_occurrence(self):
         first = (0, 0, 1)

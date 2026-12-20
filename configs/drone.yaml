@@ -35,6 +35,14 @@ flight:
   navigation: residual
   reference_gain: 1.5
   reference_speed_m_s: 2.2
+  obstacle_avoidance:
+    enabled: true
+    history_size: 4
+    margin_m: 0.25
+    lookahead_s: 0.85
+    angular_uncertainty: 0.09
+    closing_deadband_m_s: 0.3
+    max_obstacle_speed_m_s: 2.5
   residual_limits: [2.5, 2.5, 1.5, 0.8]
   min_altitude_m: 0.5
   max_altitude_m: 50.0

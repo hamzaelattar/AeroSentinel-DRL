@@ -41,6 +41,7 @@ class MissionManager:
         altitude = settings["patrol_altitude_m"]
         spacing = settings["waypoint_spacing_m"]
         self.arrival_tolerance = settings["arrival_tolerance_m"]
+        self.policy_altitude = config.get("flight", {}).get("policy_altitude", False)
         if not isfinite(self.arrival_tolerance) or self.arrival_tolerance <= 0:
             raise ValueError("Arrival tolerance must be finite and positive.")
 
@@ -51,7 +52,10 @@ class MissionManager:
         if any(node not in graph for node in self.stations):
             raise ValueError("Every charging station must be a graph intersection.")
 
-        self.safety = SafetyManager(graph, self.stations, altitude, spacing, settings["reserve_wh"])
+        self.safety = SafetyManager(
+            graph, self.stations, altitude, spacing, settings["reserve_wh"],
+            static_streets=settings.get("static_streets", False),
+        )
         self._patrol_legs = tuple(
             route_to_waypoints((start, end), altitude, spacing)
             for start, end in pairwise(self.patrol_route)
@@ -106,6 +110,12 @@ class MissionManager:
     def charging_station(self):
         return self._station
 
+    def patrol_distance(self):
+        # Only patrol waypoints allow overflight. Docking and transit stay fully 3D.
+        if self.policy_altitude:
+            return dist(self.position[:2], self.patrol_target[:2])
+        return dist(self.position, self.patrol_target)
+
     def _arrived(self, waypoint):
         return dist(self.position, waypoint) <= self.arrival_tolerance
 
@@ -138,16 +148,16 @@ class MissionManager:
         self._set_transit(MissionState.RETURN_TO_CHARGE, plan.waypoints)
 
     def _authorize_patrol(self):
-        return_now = self.safety.plan_return(self.position, self.current_street)
-        if return_now is None or not self.safety.can_reach(self.battery, return_now.distance_m):
+        return_now = self.safety.return_distance(self.position, self.current_street)
+        if return_now is None or not self.safety.can_reach(self.battery, return_now):
             self._emergency("No charging station can be reached with the remaining energy.")
             return
 
-        return_after = self.safety.plan_return(self.patrol_target, self.current_street)
+        return_after = self.safety.return_distance(self.patrol_target, self.current_street)
         if return_after is None or not self.safety.can_continue(
-            self.battery, dist(self.position, self.patrol_target), return_after.distance_m,
+            self.battery, dist(self.position, self.patrol_target), return_after,
         ):
-            self._begin_return(return_now)
+            self._begin_return(self.safety.plan_return(self.position, self.current_street))
 
     def _begin_resume(self):
         # Fly back to the last confirmed patrol waypoint via the existing street graph.
@@ -216,7 +226,7 @@ class MissionManager:
         if not self.battery.consume(travelled):
             self._emergency("Battery energy was exhausted during flight.")
         elif self.state == MissionState.PATROL:
-            if self._arrived(self.patrol_target):
+            if self.patrol_distance() <= self.arrival_tolerance:
                 self._advance_patrol()
             self._authorize_patrol()
         else:

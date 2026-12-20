@@ -1,0 +1,17 @@
+# Run one more training process alongside the existing V3 experiments.
+parallel_training: false
+defer_benchmarks: true
+poll_seconds: 30
+output: results/flight_3d_v1
+initial_checkpoint: models/recurrent_ppo/lstm_v2_encoder/checkpoints/stage_02_eval_000114688.zip
+start_stage: 1
+training_config: configs/lstm_3d.yaml
+runs:
+  - name: lstm_motion_3d_v1
+    encoder: configs/lidar_motion_encoder.yaml
+  - name: lstm_encoder_3d_v1
+
+episodes: 100
+benchmarks:
+  - {stage: 7, seed: 930000, avoidance: monitor}
+  - {stage: 9, seed: 940000, avoidance: monitor}

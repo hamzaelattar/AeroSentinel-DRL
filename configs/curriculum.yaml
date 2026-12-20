@@ -33,6 +33,39 @@ stages:
     route: block
     max_episode_steps: 1300
     battery_capacity_wh: 100.0
+  # Phase 5 is now split into progressively harder avoidance tasks.
+  - name: varied_static_obstacles
+    regular_city: false
+    buildings: true
+    route: block
+    max_episode_steps: 1500
+    battery_capacity_wh: 100.0
+    static_obstacles: 1
+  - name: one_slow_dynamic_obstacle
+    regular_city: false
+    buildings: true
+    route: block
+    max_episode_steps: 1500
+    battery_capacity_wh: 100.0
+    dynamic_obstacles: 1
+    obstacle_period_s: 12.0
+  - name: multiple_slow_dynamic_obstacles
+    regular_city: false
+    buildings: true
+    route: block
+    max_episode_steps: 1500
+    battery_capacity_wh: 100.0
+    static_obstacles: 1
+    dynamic_obstacles: 2
+    obstacle_period_s: 12.0
+  - name: dynamic_obstacles
+    regular_city: false
+    buildings: true
+    route: block
+    max_episode_steps: 1500
+    battery_capacity_wh: 100.0
+    static_obstacles: 1
+    dynamic_obstacles: 2
   - name: dynamic_obstacles_and_noise
     regular_city: false
     buildings: true

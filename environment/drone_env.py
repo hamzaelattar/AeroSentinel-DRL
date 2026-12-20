@@ -6,8 +6,10 @@ import numpy as np
 import pybullet as p
 import yaml
 
+from environment.avoidance import DirectionalAvoidance
 from environment.city_generator import generate_city
 from environment.drone import Drone
+from environment.lidar_motion import LidarMotion
 from environment.observations import OBSERVATION_SIZE, ObservationBuilder, heading_rotation
 from environment.rewards import RewardCalculator
 from environment.sensors import Lidar3D
@@ -44,6 +46,9 @@ class DroneEnv(gym.Env):
             raise ValueError("Action limits must be finite and positive.")
 
         self.navigation = flight.get("navigation", "direct")
+        self.avoidance = DirectionalAvoidance(
+            flight.get("obstacle_avoidance", {}), config["drone"]["radius"], float(velocity_limits.max()),
+        )
         if self.navigation not in ("direct", "residual"):
             raise ValueError("Navigation must be direct or residual.")
         self.reference_gain = float(flight.get("reference_gain", 1.5))
@@ -80,7 +85,10 @@ class DroneEnv(gym.Env):
             raise ValueError("Configure at least one charging station.")
         self.metadata = {**self.metadata, "render_fps": max(1, round(1 / (self.physics_timestep * self.physics_steps_per_action)))}
 
-        self.observation_space = gym.spaces.Box(-1.0, 1.0, shape=(OBSERVATION_SIZE,), dtype=np.float32)
+        motion = config["observations"].get("motion")
+        self.motion = LidarMotion(**motion) if motion else None
+        size = OBSERVATION_SIZE + (self.motion.size if self.motion else 0)
+        self.observation_space = gym.spaces.Box(-1.0, 1.0, shape=(size,), dtype=np.float32)
         self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(4,), dtype=np.float32)
         self.observations = ObservationBuilder.from_config(self.city_config_path, self.drone_config_path)
         self.rewards = RewardCalculator(rewards_config_path)
@@ -102,6 +110,9 @@ class DroneEnv(gym.Env):
     def _create_city(self):
         return generate_city(seed=self.city_seed, config_path=self.city_config_path)
 
+    def _initial_yaw(self):
+        return 0.0
+
     def _create_mission(self):
         graph = self.city["graph"]
         stations = self._station_nodes(self.city)
@@ -115,7 +126,19 @@ class DroneEnv(gym.Env):
         """Extension point for moving obstacles before each physics step."""
 
     def _observe(self, readings=None):
-        return self.observations.observe(self.drone, self.lidar, self.mission, lidar_distances=readings)
+        observation = self.observations.observe(self.drone, self.lidar, self.mission, lidar_distances=readings)
+        guard_enabled = self.navigation == "residual" and self.avoidance.enabled
+        if guard_enabled or self.motion:
+            position, directions = self.lidar.rays()
+            timestamp = self.physics_steps * self.physics_timestep
+            # The policy, motion estimator and safety monitor share the same noisy scan.
+            ranges = observation[10:108] * self.lidar.max_range
+            if guard_enabled:
+                self.avoidance.record(timestamp, directions, ranges, self.lidar.max_range)
+            if self.motion:
+                features = self.motion.update(timestamp, position, directions, ranges, self.lidar.max_range)
+                observation = np.concatenate((observation, features))
+        return observation
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
@@ -137,6 +160,16 @@ class DroneEnv(gym.Env):
         self._stall_best_distance = float("inf")
         self._stall_last_progress = 0.0
         self.last_command = np.zeros(4)
+        self.last_requested_command = np.zeros(4)
+        self.avoidance.reset()
+        if self.motion:
+            self.motion.reset()
+        self.safety_interventions = 0
+        self.risky_commands = 0
+        self.last_safety_risk = 0.0
+        self.minimum_ttc_s = None
+        self.collision_type = None
+        self.collision_speed_m_s = None
 
         try:
             mode = "GUI" if self.render_mode == "human" else "DIRECT"
@@ -144,7 +177,8 @@ class DroneEnv(gym.Env):
             client = self.simulation.client_id
             p.setTimeStep(self.physics_timestep, physicsClientId=client)
             p.setRealTimeSimulation(0, physicsClientId=client)
-            self.drone = Drone(client, self.mission.start_position, config_path=self.drone_config_path)
+            self.drone = Drone(client, self.mission.start_position, yaw=self._initial_yaw(),
+                               config_path=self.drone_config_path)
             self.lidar = Lidar3D(self.drone)
             self._reset_world_features()
             if self.render_mode == "human":
@@ -180,9 +214,16 @@ class DroneEnv(gym.Env):
         target = self.mission.target
         offset = np.zeros(3) if target is None else np.asarray(target) - position
         reference = self.reference_gain * offset
+        if self.mission.policy_altitude and self.mission.state == MissionState.PATROL:
+            reference[2] = 0.0  # The policy alone commands vertical speed during patrol.
         horizontal_speed = np.linalg.norm(reference[:2])
         if horizontal_speed > self.reference_speed:
             reference[:2] *= self.reference_speed / horizontal_speed
+        if self.avoidance.active:
+            # Slow the attraction toward a blocked waypoint before adding the
+            # policy correction, so braking does not suppress evasive actions.
+            velocity, _ = p.getBaseVelocity(self.drone.body_id, physicsClientId=self.drone.client_id)
+            reference, _, _ = self.avoidance.limit(reference, velocity)
         heading_error = 0.0
         if np.linalg.norm(offset[:2]) > self.mission.arrival_tolerance:
             heading_error = (atan2(offset[1], offset[0]) - yaw + pi) % (2 * pi) - pi
@@ -203,12 +244,21 @@ class DroneEnv(gym.Env):
             self._stall_key = None
             return False
         key = (self.mission.state, tuple(target))
-        distance = dist(self.mission.position, target)
+        distance = (self.mission.patrol_distance() if self.mission.state == MissionState.PATROL
+                    else dist(self.mission.position, target))
         if key != self._stall_key or distance <= self._stall_best_distance - self.stall_progress:
             self._stall_key = key
             self._stall_best_distance = distance
             self._stall_last_progress = now
         return now - self._stall_last_progress >= self.stall_timeout
+
+    def _collision_kind(self, contacts):
+        bodies = {contact[2] for contact in contacts}
+        if bodies.intersection(self.simulation.building_ids):
+            return "building"
+        if self.simulation.ground_id in bodies:
+            return "ground"
+        return "other"
 
     def _terminal_reason(self, collision, boundary):
         if collision:
@@ -230,6 +280,12 @@ class DroneEnv(gym.Env):
             "coverage": self.mission.coverage,
             "waypoints_reached": self.rewards.rewarded_waypoints,
             "recharges": self.recharge_count,
+            "collision_type": self.collision_type,
+            "collision_speed_m_s": self.collision_speed_m_s,
+            "safety_interventions": self.safety_interventions,
+            "safety_risk": self.last_safety_risk,
+            "risky_commands": self.risky_commands,
+            "minimum_ttc_s": self.minimum_ttc_s,
             "episode_reward_components": dict(self.total_reward_components),
             "completed_patrols": self.mission.completed_patrols,
             "remaining_energy_wh": self.mission.battery.remaining_energy,
@@ -249,12 +305,23 @@ class DroneEnv(gym.Env):
         if action.shape != (4,) or not np.all(np.isfinite(action)):
             raise ValueError("Action must contain four finite values.")
         command = self._command(action)
-        self.last_command = command.copy()
+        self.last_requested_command = command.copy()
         velocity, _ = p.getBaseVelocity(self.drone.body_id, physicsClientId=self.drone.client_id)
+        self.last_safety_risk = 0.0
+        if self.navigation == "residual" and self.mission.state != MissionState.CHARGING:
+            command[:3], self.last_safety_risk, ttc = self.avoidance.limit(command[:3], velocity)
+            if self.last_safety_risk > 0:
+                self.risky_commands += 1
+                if self.avoidance.active:
+                    self.safety_interventions += 1
+            if ttc is not None and (self.minimum_ttc_s is None or ttc < self.minimum_ttc_s):
+                self.minimum_ttc_s = ttc
+        self.last_command = command.copy()
         # Penalize abrupt commands relative to measured motion, which is part of the observation.
         tracking_error = float(np.mean(((command[:3] - velocity) / self.action_limits[:3]) ** 2))
         if self.mission.state == MissionState.CHARGING:
             tracking_error = 0.0
+        risk_reward = self.avoidance.active or self.rewards.coefficients.penalize_monitored_risk
         start_physics_steps = self.physics_steps
 
         client = self.simulation.client_id
@@ -280,7 +347,12 @@ class DroneEnv(gym.Env):
             self.physics_steps += 1
 
             position, _ = p.getBasePositionAndOrientation(self.drone.body_id, physicsClientId=client)
-            collision = bool(p.getContactPoints(bodyA=self.drone.body_id, physicsClientId=client))
+            contacts = p.getContactPoints(bodyA=self.drone.body_id, physicsClientId=client)
+            collision = bool(contacts)
+            if collision:
+                self.collision_type = self._collision_kind(contacts)
+                # Approach speed measured at the beginning of the failing control interval.
+                self.collision_speed_m_s = float(np.linalg.norm(velocity))
             boundary = self._out_of_bounds(position)
             self.mission.update(position, self.physics_timestep)
             if previous_state != MissionState.CHARGING and self.mission.state == MissionState.CHARGING:
@@ -312,6 +384,8 @@ class DroneEnv(gym.Env):
                 elapsed_seconds=self.physics_timestep,
                 proximity_seconds=(self.physics_steps - start_physics_steps) * self.physics_timestep if last_substep else 0.0,
                 tracking_error=tracking_error if last_substep else 0.0, stalled=stalled,
+                # Optional training signal only. Monitor mode never overrides flight commands.
+                dangerous_speed=self.last_safety_risk if last_substep and risk_reward else 0.0,
                 energy_consumed_wh=energy_before - self.mission.battery.remaining_energy,
             )
             for name, value in step_components.items():

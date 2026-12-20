@@ -1,0 +1,19 @@
+# Paths relative to the project root. Both LSTMs start from the same saved policy.
+wait_for: models/ppo/ppo_motion_v1
+poll_seconds: 30
+parallel_training: true  # Start both LSTM jobs while the existing PPO run continues.
+output: results/lstm_comparison_v3
+initial_checkpoint: models/recurrent_ppo/lstm_v2_encoder/checkpoints/stage_02_eval_000114688.zip
+start_stage: 2
+training_config: configs/lstm_extended.yaml
+runs:
+  - name: lstm_encoder_extended_v3
+  - name: lstm_motion_extended_v3
+    encoder: configs/lidar_motion_encoder.yaml
+
+# Freeze one checkpoint per model before testing on these reserved seeds.
+episodes: 100
+benchmarks:
+  - {stage: 8, seed: 910000, avoidance: monitor, mask_motion: true}
+  - {stage: 10, seed: 920000, avoidance: monitor}
+  - {stage: 10, seed: 920000, avoidance: active}

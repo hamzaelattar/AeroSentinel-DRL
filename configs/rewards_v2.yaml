@@ -1,0 +1,14 @@
+# Optional reward comparison. Penalty magnitudes are subtracted by RewardCalculator.
+progress: 2
+waypoint: 10
+patrol: 200
+collision: 300
+proximity: 25
+proximity_threshold_m: 5.0
+proximity_per_second: true
+dangerous_speed: 20
+boundary: 50
+time: 0.1
+energy: 20
+smoothness: 0.3
+stall: 25
