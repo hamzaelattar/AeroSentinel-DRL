@@ -1,0 +1,65 @@
+drone:
+  mass: 1.0
+  radius: 0.25
+controller:
+  velocity_gain: 5.0
+  max_acceleration: 8.0
+  attitude_gain: 20.0
+  angular_velocity_gain: 8.0
+  max_angular_acceleration: 24.0
+lidar:
+  max_range: 30.0
+battery:
+  capacity_wh: 25.0
+  energy_per_meter: 0.025
+mission:
+  reserve_wh: 3.0
+  patrol_altitude_m: 5.0
+  waypoint_spacing_m: 8.0
+  arrival_tolerance_m: 1.0
+  charging_power_w: 100.0
+  static_streets: true
+observations:
+  altitude_scale_m: 50.0
+  velocity_scale_m_s:
+  - 3.0
+  - 3.0
+  - 1.5
+  waypoint_scale_m: 10.0
+  local_frame: true
+flight:
+  max_velocity_m_s:
+  - 2.0
+  - 2.0
+  - 1.5
+  max_yaw_rate_rad_s: 0.8
+  navigation: residual
+  reference_gain: 1.5
+  reference_speed_m_s: 2.2
+  obstacle_avoidance:
+    history_size: 4
+    margin_m: 0.25
+    lookahead_s: 0.85
+    angular_uncertainty: 0.09
+    closing_deadband_m_s: 0.3
+    max_obstacle_speed_m_s: 2.5
+    mode: monitor
+  residual_limits:
+  - 2.5
+  - 2.5
+  - 3.0
+  - 0.8
+  min_altitude_m: 0.5
+  max_altitude_m: 50.0
+environment:
+  physics_timestep_s: 0.004166666666666667
+  physics_steps_per_action: 24
+  max_episode_steps: 60000
+  patrol_cycles: 1
+  stall_timeout_s: 15.0
+  stall_progress_m: 0.5
+  station_indices:
+  - - 0
+    - 0
+  - - -1
+    - -1

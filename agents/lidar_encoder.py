@@ -1,41 +1,8 @@
-"""Optional feature extractor for LiDAR, navigation and optional motion."""
+"""Short-range LiDAR features for PPO local V2."""
 import torch
-from torch import nn
 from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
 
-from environment.lidar_motion import LidarMotion
 from environment.observations import LIDAR_SIZE, OBSERVATION_SIZE
-
-
-def _branch(inputs, widths):
-    layers = []
-    for width in widths:
-        layers.extend((nn.Linear(inputs, width), nn.ReLU()))
-        inputs = width
-    return nn.Sequential(*layers)
-
-
-class LidarEncoder(BaseFeaturesExtractor):
-    def __init__(self, observation_space, lidar_layers, navigation_layers, motion_layers=None):
-        size = OBSERVATION_SIZE + (LidarMotion.size if motion_layers else 0)
-        if observation_space.shape != (size,):
-            raise ValueError("The LiDAR encoder requires the DroneEnv observation layout.")
-        if not lidar_layers or not navigation_layers or any(
-                type(n) is not int or n <= 0 for n in lidar_layers + navigation_layers + (motion_layers or [])):
-            raise ValueError("Each branch requires positive integer layer sizes.")
-        width = lidar_layers[-1] + navigation_layers[-1] + (motion_layers[-1] if motion_layers else 0)
-        super().__init__(observation_space, width)
-        self.motion = _branch(LidarMotion.size, motion_layers) if motion_layers else None
-        self.lidar = _branch(LIDAR_SIZE, lidar_layers)
-        self.navigation = _branch(OBSERVATION_SIZE - LIDAR_SIZE, navigation_layers)
-
-    def forward(self, observations):
-        scan = observations[:, 10:10 + LIDAR_SIZE]
-        navigation = torch.cat((observations[:, :10], observations[:, 10 + LIDAR_SIZE:OBSERVATION_SIZE]), dim=1)
-        branches = [self.lidar(scan), self.navigation(navigation)]
-        if self.motion is not None:
-            branches.append(self.motion(observations[:, OBSERVATION_SIZE:]))
-        return torch.cat(branches, dim=1)
 
 
 class LocalLidarEncoder(BaseFeaturesExtractor):

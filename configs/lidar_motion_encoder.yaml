@@ -1,4 +1,0 @@
-lidar_layers: [128, 64]
-navigation_layers: [32]
-motion_layers: [128, 64]
-motion_config: ppo_motion.yaml  # Only the LiDAR motion settings are imported.

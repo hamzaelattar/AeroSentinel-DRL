@@ -6,18 +6,15 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import pybullet as p
-import torch
-import yaml
 
-from agents.training import ROOT, _new_run, _evaluate_gate, read_yaml
-from agents.lidar_encoder import LidarEncoder
+from agents.training import ROOT, _evaluate_gate, read_yaml
 from environment.curriculum import CurriculumDroneEnv, load_curriculum, training_distribution
 
 
 class GeneralizationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.cfg = read_yaml(ROOT / "configs/lstm_generalization_v2.yaml")
+        cls.cfg = read_yaml(ROOT / "configs/ppo_local_v2.yaml")
         cls.stages, cls.settings, cls.width = load_curriculum(ROOT / "configs/curriculum_v2.yaml")
 
     def env(self, stage, **kwargs):
@@ -70,8 +67,8 @@ class GeneralizationTests(unittest.TestCase):
         self.assertEqual(self.env(clear).reset(seed=4)[1]["obstacle_count"], 0)
         for i in range(2, len(self.stages) + 1):
             probs = training_distribution(self.stages[:i], self.cfg["mix"])
-            self.assertAlmostEqual(probs[-1], .85)
-            self.assertAlmostEqual(sum(probs[:-1]), .15)
+            self.assertAlmostEqual(probs[-1], .40)
+            self.assertAlmostEqual(sum(probs[:-1]), .60)
 
     def test_retention_failure_prevents_promotion(self):
         def success(model, env, **kwargs):
@@ -93,39 +90,3 @@ class GeneralizationTests(unittest.TestCase):
                                             Path(tmp), Path(tmp))
                     self.assertEqual(record["passed"], expected)
                     self.assertEqual(record["streak"], 2 if expected else 0)
-
-    def test_compare_replays_zero_only_motion_channels(self):
-        from evaluation.compare_models import run_episode
-        stage = replace(self.stages[1], max_episode_steps=12)
-        seen = []
-        class Policy:
-            def predict(self, obs, **kwargs):
-                seen.append(obs.copy())
-                return np.zeros(4), None
-
-        with tempfile.TemporaryDirectory() as tmp:
-            drone = read_yaml(ROOT / "configs/drone.yaml")
-            drone["observations"]["motion"] = read_yaml(ROOT / "configs/ppo_motion.yaml")["motion"]
-            path = Path(tmp) / "drone.yaml"
-            path.write_text(yaml.safe_dump(drone), encoding="utf-8")
-            env = self.env(stage, validation=True, drone_config_path=path)
-            run_episode(env, Policy(), 700002)
-            normal = np.array(seen)
-            seen.clear()
-            run_episode(env, Policy(), 700002, mask_motion=True)
-            hidden = np.array(seen)
-            self.assertEqual(normal.shape, (12, 206))
-            np.testing.assert_array_equal(normal[:, :110], hidden[:, :110])
-            self.assertTrue(np.all(hidden[:, 110:] == 0))
-
-    def test_optional_encoder_and_snapshot(self):
-        env = self.env(self.stages[1])
-        encoder = LidarEncoder(env.observation_space, **read_yaml(ROOT / "configs/lidar_encoder.yaml"))
-        self.assertEqual(encoder(torch.zeros(4, 110)).shape, (4, 96))
-        with tempfile.TemporaryDirectory() as tmp:
-            cfg = dict(self.cfg, model_dir=str(Path(tmp)/"models"), log_dir=str(Path(tmp)/"logs"),
-                       rewards_file="rewards_v2.yaml")
-            run, settings = _new_run("recurrent_ppo", cfg, False, "v2")
-            self.assertEqual(load_curriculum(run / "config/curriculum.yaml")[0], self.stages)
-            self.assertEqual(len(settings["stage_timesteps"]), 10)
-            self.assertEqual(read_yaml(run / "config/rewards.yaml")["collision"], 300)

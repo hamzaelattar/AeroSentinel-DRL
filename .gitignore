@@ -3,10 +3,22 @@ __pycache__/
 .venv/
 .env
 .vscode/
-models/
 logs/
 results/
 checkpoints/
 *.pth
 *.pt
 *.zip
+
+# Keep the reproducible PPO local V2 snapshot. Ignore new training runs.
+/models/*
+!/models/ppo/
+/models/ppo/*
+!/models/ppo/ppo_local_v2/
+/models/ppo/ppo_local_v2/*
+!/models/ppo/ppo_local_v2/run.yaml
+!/models/ppo/ppo_local_v2/curriculum_progress.yaml
+!/models/ppo/ppo_local_v2/config/
+!/models/ppo/ppo_local_v2/checkpoints/
+/models/ppo/ppo_local_v2/checkpoints/*
+!/models/ppo/ppo_local_v2/checkpoints/stage_06_eval_000008192.zip

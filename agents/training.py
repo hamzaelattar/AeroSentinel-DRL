@@ -1,4 +1,4 @@
-import argparse
+"""Configuration, checkpoints and curriculum training for PPO local V2."""
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -9,16 +9,17 @@ from environment.curriculum import CurriculumDroneEnv, load_curriculum, parse_cu
 import numpy as np
 import torch
 import yaml
+from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback, EvalCallback
 from stable_baselines3.common.evaluation import evaluate_policy
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.utils import set_random_seed
 from stable_baselines3.common.vec_env import DummyVecEnv
 
+from agents.lidar_encoder import LocalLidarEncoder
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG_FILES = ("city.yaml", "drone.yaml", "rewards.yaml", "curriculum.yaml")
 INFO_KEYS = ("coverage", "completed_patrols", "is_success", "remaining_energy_wh",
              "waypoints_reached", "recharges", "end_reason", "episode_reward_components",
              "collision_type", "collision_speed_m_s", "safety_interventions", "minimum_ttc_s",
@@ -54,38 +55,31 @@ def resolve_device(requested):
     return device
 
 
-def replay_path(checkpoint):
-    return checkpoint.with_name(checkpoint.stem + "_replay_buffer.pkl")
-
-
-def save_checkpoint(model, checkpoint, algorithm):
+def save_checkpoint(model, checkpoint):
     model.save(str(checkpoint))
-    if algorithm == "sac":
-        model.save_replay_buffer(str(replay_path(checkpoint)))
     print(f"Saved {checkpoint}", flush=True)
     return checkpoint
 
 
 class TrainingCheckpoint(BaseCallback):
-    """Save cumulative checkpoints, including the SAC replay buffer."""
+    """Save the current policy and its optimizer at regular intervals."""
 
-    def __init__(self, every, run_dir, algorithm, status):
+    def __init__(self, every, run_dir, status):
         super().__init__()
         self.every = every
         self.run_dir = run_dir
-        self.algorithm = algorithm
         self.status = status
 
     def _on_step(self):
         if self.num_timesteps % self.every == 0:
             checkpoint = self.run_dir / "checkpoints" / f"step_{self.num_timesteps:09d}.zip"
-            save_checkpoint(self.model, checkpoint, self.algorithm)
+            save_checkpoint(self.model, checkpoint)
             self.status.update(timesteps=int(self.num_timesteps), last_checkpoint=str(checkpoint))
             write_yaml(self.run_dir / "status.yaml", self.status)
         return True
 
 
-def _settings_for_run(configuration, smoke, algorithm):
+def _settings_for_run(configuration, smoke):
     settings = dict(configuration)
     if smoke:
         short = configuration["smoke"]
@@ -106,17 +100,8 @@ def _settings_for_run(configuration, smoke, algorithm):
         raise ValueError("Configure positive integer stage budgets.")
     if sum(budgets) != settings["total_timesteps"]:
         raise ValueError("The sum of stage_timesteps must equal total_timesteps.")
-    policy = "MlpLstmPolicy" if algorithm == "recurrent_ppo" else "MlpPolicy"
-    if settings["policy"] != policy:
-        raise ValueError(f"Configure {policy} for {algorithm}.")
-    if algorithm == "recurrent_ppo":
-        hp = settings["hyperparameters"]
-        batch = hp["batch_size"]
-        if type(batch) is not int or batch < 1:
-            raise ValueError("Recurrent batch_size must be a positive integer.")
-        # A single valid sample has undefined standard deviation, even with sequence padding.
-        if hp.get("normalize_advantage", True) and (batch == 1 or hp["n_steps"] % batch == 1):
-            raise ValueError("Advantage normalization requires at least two samples per batch.")
+    if settings["policy"] != "MlpPolicy":
+        raise ValueError("PPO local V2 uses MlpPolicy.")
     for name in ("checkpoint_every", "eval_every", "eval_episodes", "torch_num_threads"):
         if type(settings[name]) is not int or settings[name] <= 0:
             raise ValueError(f"{name} must be a positive integer.")
@@ -131,28 +116,6 @@ def _settings_for_run(configuration, smoke, algorithm):
     return settings
 
 
-def _run_curriculum(intermediate_periods, filename="curriculum.yaml"):
-    """Insert speed stages without changing the original stages or their evaluation seeds."""
-    curriculum = read_yaml(ROOT / "configs" / filename)
-    base = curriculum["stages"]
-    if set(intermediate_periods) - {stage["name"] for stage in base}:
-        raise ValueError("Intermediate periods refer to an unknown stage.")
-    expanded, offsets = [], []
-    extra_offset = len(base)
-    for index, stage in enumerate(base, start=1):
-        for period in intermediate_periods.get(stage["name"], []):
-            if not stage.get("dynamic_obstacles"):
-                raise ValueError("Intermediate periods require moving obstacles.")
-            name = f"{stage['name']}_{period:g}s"
-            expanded.append(dict(stage, name=name, obstacle_period_s=period))
-            extra_offset += 1
-            offsets.append(extra_offset)
-        expanded.append(stage)
-        offsets.append(index)
-    curriculum["stages"] = expanded
-    return curriculum, offsets
-
-
 def practice_stages(stages, index, mix):
     """Optionally include moving examples early. Only the current stage is graded."""
     practice = (mix or {}).get("practice", [])
@@ -162,10 +125,10 @@ def practice_stages(stages, index, mix):
     return stages[:index - 1] + extra + [stages[index - 1]]
 
 
-def _new_run(algorithm, configuration, smoke, run_name, start_stage=1, initial_checkpoint=None):
-    settings = _settings_for_run(configuration, smoke, algorithm)
-    curriculum, offsets = _run_curriculum(settings.get("intermediate_periods_s", {}),
-                                          settings.get("curriculum_file", "curriculum.yaml"))
+def _new_run(configuration, smoke, run_name, start_stage=1, initial_checkpoint=None):
+    settings = _settings_for_run(configuration, smoke)
+    configs = ROOT / "configs"
+    curriculum = read_yaml(configs / settings["curriculum_file"])
     if "period_scale" in settings:
         low, high = settings["period_scale"]
         if not 0 < low <= high < float("inf"):
@@ -176,7 +139,6 @@ def _new_run(algorithm, configuration, smoke, run_name, start_stage=1, initial_c
     stages, _, _ = parse_curriculum(curriculum)
     if "mix" in settings:
         training_distribution(stages, settings["mix"])  # Validate before creating run files.
-    settings["stage_seed_offsets"] = offsets
     if len(settings["stage_timesteps"]) != len(stages):
         raise ValueError("Configure one budget per curriculum stage.")
     if not 1 <= start_stage <= len(stages):
@@ -203,31 +165,22 @@ def _new_run(algorithm, configuration, smoke, run_name, start_stage=1, initial_c
     snapshot.mkdir(parents=True)
     (run_dir / "checkpoints").mkdir()
     log_dir.mkdir(parents=True)
-    for filename in CONFIG_FILES:
-        copyfile(ROOT / "configs" / filename, snapshot / filename)
-    if settings.get("intermediate_periods_s") or settings.get("curriculum_file"):
-        write_yaml(snapshot / "curriculum.yaml", curriculum)
-    if settings.get("rewards_file"):
-        copyfile(ROOT / "configs" / settings["rewards_file"], snapshot / "rewards.yaml")
-    if mode is not None or settings.get("motion") or settings.get("policy_altitude_band_m") or settings.get("drone_overrides"):
-        drone = read_yaml(snapshot / "drone.yaml")
-        for section, changes in settings.get("drone_overrides", {}).items():
-            drone[section].update(changes)
-        if settings.get("policy_altitude_band_m"):
-            low, high = settings["policy_altitude_band_m"]
-            drone["flight"].update(policy_altitude=True, min_altitude_m=low, max_altitude_m=high)
-        if settings.get("motion"):
-            drone["observations"]["motion"] = settings["motion"]
-        if mode is not None:
-            guard = drone["flight"]["obstacle_avoidance"]
-            guard.pop("enabled", None)
-            guard["mode"] = mode
-        write_yaml(snapshot / "drone.yaml", drone)
-    write_yaml(run_dir / "run.yaml", {"algorithm": algorithm, "smoke": smoke, "settings": settings})
+    copyfile(configs / "city.yaml", snapshot / "city.yaml")
+    copyfile(configs / settings["rewards_file"], snapshot / "rewards.yaml")
+    write_yaml(snapshot / "curriculum.yaml", curriculum)
+    drone = read_yaml(configs / "drone.yaml")
+    for section, changes in settings.get("drone_overrides", {}).items():
+        drone[section].update(changes)
+    if mode is not None:
+        guard = drone["flight"]["obstacle_avoidance"]
+        guard.pop("enabled", None)
+        guard["mode"] = mode
+    write_yaml(snapshot / "drone.yaml", drone)
+    write_yaml(run_dir / "run.yaml", {"algorithm": "ppo", "smoke": smoke, "settings": settings})
     return run_dir, settings
 
 
-def _resume_run(algorithm, checkpoint):
+def _resume_run(checkpoint):
     checkpoint = Path(checkpoint).resolve()
     if not checkpoint.is_file():
         raise FileNotFoundError(checkpoint)
@@ -235,7 +188,7 @@ def _resume_run(algorithm, checkpoint):
     if run_dir is None:
         raise ValueError("Resume from a checkpoint created by this training script.")
     saved = read_yaml(run_dir / "run.yaml")
-    if saved["algorithm"] != algorithm:
+    if saved["algorithm"] != "ppo":
         raise ValueError("The checkpoint belongs to a different algorithm.")
     return run_dir, saved["settings"], checkpoint
 
@@ -358,84 +311,25 @@ def _evaluate_gate(model, eval_env, settings, seed, stage_index, history, stage_
     return record
 
 
-def initialize_actor(policy, source):
-    """Copy the recurrent actor only. The value branch must keep its own fresh encoder."""
-    if policy.share_features_extractor or policy.lstm_critic is None:
-        raise ValueError("Actor transfer requires independent feature extractors and critic LSTM.")
-    if policy.observation_space.shape != source.observation_space.shape:
-        raise ValueError("Actor transfer requires identical observations.")
-    policy.pi_features_extractor.load_state_dict(source.pi_features_extractor.state_dict())
-    policy.lstm_actor.load_state_dict(source.lstm_actor.state_dict())
-    policy.mlp_extractor.policy_net.load_state_dict(source.mlp_extractor.policy_net.state_dict())
-    policy.action_net.load_state_dict(source.action_net.state_dict())
-    with torch.no_grad():
-        policy.log_std.copy_(source.log_std)
-
-
-def initialize_ppo_policy(policy, source, motion=False):
-    """New motion inputs start neutral while the original actor and critic stay intact."""
-    state = source.state_dict()
-    if motion and policy.observation_space.shape != source.observation_space.shape:
-        from environment.lidar_motion import LidarMotion
-        from environment.observations import OBSERVATION_SIZE
-        if (source.observation_space.shape != (OBSERVATION_SIZE,) or
-                policy.observation_space.shape != (OBSERVATION_SIZE + LidarMotion.size,)):
-            raise ValueError("Unexpected PPO observation shapes for motion transfer.")
-        if hasattr(policy, "lstm_actor"):
-            # Keep the new encoder trainable, but start with identical actions and values.
-            # SB3 registers the shared encoder under three names in its state dict.
-            for key, tensor in policy.state_dict().items():
-                if "_extractor.motion." in key:
-                    state[key] = tensor
-            width = policy.features_dim - source.features_dim
-            if width <= 0:
-                raise ValueError("Expected an additional motion encoder.")
-            for branch in ("lstm_actor", "lstm_critic"):
-                key = f"{branch}.weight_ih_l0"
-                state[key] = torch.nn.functional.pad(state[key], (0, width))
-        else:
-            for branch in ("policy_net", "value_net"):
-                key = f"mlp_extractor.{branch}.0.weight"
-                state[key] = torch.nn.functional.pad(state[key], (0, LidarMotion.size))
-    policy.load_state_dict(state)
-
-
-def train(algorithm, model_class, config_path, smoke=False, resume=None, run_name=None,
-          device_override=None, stop_after_stage=None, initial_checkpoint=None, start_stage=1, mix=None,
-          rewards=None, encoder=None):
+def train(config_path, smoke=False, resume=None, run_name=None, device_override=None,
+          stop_after_stage=None, initial_checkpoint=None, start_stage=1):
     configuration = read_yaml(config_path)
     resume = resume or configuration.get("resume_from")
-    if resume and (rewards or encoder):
-        raise ValueError("Resume uses the original rewards and encoder.")
-    if rewards:
-        configuration["rewards_file"] = str(Path(rewards).resolve())
-    if encoder:
-        configuration["encoder"] = read_yaml(encoder)
-        motion_config = configuration["encoder"].pop("motion_config", None)
-        if motion_config:
-            configuration["motion"] = read_yaml(Path(encoder).parent / motion_config)["motion"]
-    if mix is not None:
-        if resume:
-            raise ValueError("Resume uses the saved training distribution. Omit --mix.")
-        configuration["mix"] = read_yaml(mix)
     if resume and (initial_checkpoint is not None or start_stage != 1):
         raise ValueError("Resume uses the original run settings; initialization starts a new run.")
     if initial_checkpoint is not None:
-        if algorithm not in ("ppo", "recurrent_ppo"):
-            raise ValueError("Weight initialization is available for PPO and RecurrentPPO.")
-        _, _, initial_checkpoint = _resume_run(algorithm, initial_checkpoint)
+        _, _, initial_checkpoint = _resume_run(initial_checkpoint)
     if resume:
-        run_dir, settings, checkpoint = _resume_run(algorithm, resume)
+        run_dir, settings, checkpoint = _resume_run(resume)
     else:
-        run_dir, settings = _new_run(algorithm, configuration, smoke, run_name, start_stage, initial_checkpoint)
+        run_dir, settings = _new_run(configuration, smoke, run_name, start_stage, initial_checkpoint)
         checkpoint = None
 
-    if algorithm in ("ppo", "recurrent_ppo"):
-        rollout = settings["hyperparameters"]["n_steps"]
-        if (any(budget % rollout for budget in settings["stage_timesteps"])
-                or settings["checkpoint_every"] % rollout
-                or settings.get("curriculum_gate") and settings["eval_every"] % rollout):
-            raise ValueError("PPO stage budgets and checkpoint frequency must be multiples of n_steps.")
+    rollout = settings["hyperparameters"]["n_steps"]
+    if (any(budget % rollout for budget in settings["stage_timesteps"])
+            or settings["checkpoint_every"] % rollout
+            or settings.get("curriculum_gate") and settings["eval_every"] % rollout):
+        raise ValueError("PPO stage budgets and checkpoint frequency must be multiples of n_steps.")
 
     device = resolve_device(device_override or settings["device"])
     seed = settings["seed"]
@@ -453,7 +347,7 @@ def train(algorithm, model_class, config_path, smoke=False, resume=None, run_nam
 
     model = None
     status = {
-        "algorithm": algorithm, "device": device, "state": "started",
+        "algorithm": "ppo", "device": device, "state": "started",
         "timesteps": 0, "total_timesteps": settings["total_timesteps"], "stage": None,
         "last_checkpoint": None, "log_directory": str(log_dir),
         "initial_checkpoint": settings.get("initial_checkpoint"), "start_stage": start_stage,
@@ -463,11 +357,7 @@ def train(algorithm, model_class, config_path, smoke=False, resume=None, run_nam
     eval_env = None
     try:
         if checkpoint is not None:
-            model = model_class.load(str(checkpoint), device=device, tensorboard_log=str(tensorboard_dir))
-            if algorithm == "sac":
-                if not replay_path(checkpoint).is_file():
-                    raise FileNotFoundError(f"SAC replay buffer is missing: {replay_path(checkpoint)}")
-                model.load_replay_buffer(str(replay_path(checkpoint)))
+            model = PPO.load(str(checkpoint), device=device, tensorboard_log=str(tensorboard_dir))
             status.update(timesteps=int(model.num_timesteps), last_checkpoint=str(checkpoint))
             print(f"Resuming from timestep {model.num_timesteps}", flush=True)
 
@@ -504,8 +394,7 @@ def train(algorithm, model_class, config_path, smoke=False, resume=None, run_nam
                 status.update(success_rate=None, mean_coverage=None, mean_waypoints=None, gate_streak=0)
             write_yaml(run_dir / "status.yaml", status)
 
-            offsets = settings.get("stage_seed_offsets")
-            stage_seed = seed + (offsets[index - 1] if offsets else index)
+            stage_seed = seed + index
             eval_seed = stage_seed + 10000
             train_env = _make_env(stage, obstacle_settings, regular_width, snapshot, stage_logs / "train",
                                   stage_seed, settings["episode_step_cap"],
@@ -516,26 +405,20 @@ def train(algorithm, model_class, config_path, smoke=False, resume=None, run_nam
                                  eval_seed, settings["episode_step_cap"])
             if model is None:
                 hyperparameters = dict(settings["hyperparameters"])
-                if settings.get("encoder") or settings.get("local_lidar"):
-                    from agents.lidar_encoder import LidarEncoder, LocalLidarEncoder
-                    local = settings.get("local_lidar")
-                    hyperparameters["policy_kwargs"] = dict(
-                        hyperparameters["policy_kwargs"],
-                        features_extractor_class=LocalLidarEncoder if local else LidarEncoder,
-                        features_extractor_kwargs=local or settings["encoder"])
-                model = model_class(
+                hyperparameters["policy_kwargs"] = dict(
+                    hyperparameters["policy_kwargs"],
+                    features_extractor_class=LocalLidarEncoder,
+                    features_extractor_kwargs=settings["local_lidar"],
+                )
+                model = PPO(
                     settings["policy"], train_env, seed=seed, device=device, verbose=1,
                     tensorboard_log=str(tensorboard_dir), **hyperparameters,
                 )
                 if initial_checkpoint is not None:
-                    source_model = model_class.load(str(initial_checkpoint), device="cpu")
-                    if settings.get("reset_critic"):
-                        initialize_actor(model.policy, source_model.policy)
-                        print("Actor restored with a new independent critic.", flush=True)
-                    else:
-                        initialize_ppo_policy(model.policy, source_model.policy, motion=bool(settings.get("motion")))
+                    source_model = PPO.load(str(initial_checkpoint), device="cpu")
+                    model.policy.load_state_dict(source_model.policy.state_dict())
                     del source_model
-                    print(f"Initialized {algorithm} weights from {initial_checkpoint} with fresh optimizer.", flush=True)
+                    print(f"Initialized PPO weights from {initial_checkpoint} with fresh optimizer.", flush=True)
             else:
                 model.set_env(train_env)
 
@@ -557,11 +440,11 @@ def train(algorithm, model_class, config_path, smoke=False, resume=None, run_nam
                         chunk = min(remaining_to_eval, target - current_step)
                         callback = None
                         if settings["checkpoint_every"] < settings["eval_every"]:
-                            callback = TrainingCheckpoint(settings["checkpoint_every"], run_dir, algorithm, status)
+                            callback = TrainingCheckpoint(settings["checkpoint_every"], run_dir, status)
                         model.learn(total_timesteps=chunk, callback=callback,
-                                    reset_num_timesteps=False, tb_log_name=algorithm)
+                                    reset_num_timesteps=False, tb_log_name="ppo")
                     gate_checkpoint = run_dir / "checkpoints" / f"stage_{index:02d}_eval_{model.num_timesteps:09d}.zip"
-                    save_checkpoint(model, gate_checkpoint, algorithm)
+                    save_checkpoint(model, gate_checkpoint)
                     status.update(timesteps=int(model.num_timesteps), last_checkpoint=str(gate_checkpoint),
                                   state="evaluating")
                     write_yaml(run_dir / "status.yaml", status)
@@ -590,7 +473,7 @@ def train(algorithm, model_class, config_path, smoke=False, resume=None, run_nam
                 target = int(model.num_timesteps)
             else:
                 callbacks = [
-                    TrainingCheckpoint(settings["checkpoint_every"], run_dir, algorithm, status),
+                    TrainingCheckpoint(settings["checkpoint_every"], run_dir, status),
                     EvalCallback(
                         eval_env, eval_freq=settings["eval_every"], n_eval_episodes=settings["eval_episodes"],
                         best_model_save_path=str(best_dir), log_path=str(stage_logs), deterministic=True,
@@ -599,11 +482,11 @@ def train(algorithm, model_class, config_path, smoke=False, resume=None, run_nam
                 ]
                 model.learn(
                     total_timesteps=target - current, callback=callbacks, reset_num_timesteps=False,
-                    tb_log_name=algorithm,
+                    tb_log_name="ppo",
                 )
 
             stage_checkpoint = run_dir / "checkpoints" / f"stage_{index:02d}_end_{model.num_timesteps:09d}.zip"
-            save_checkpoint(model, stage_checkpoint, algorithm)
+            save_checkpoint(model, stage_checkpoint)
             status.update(timesteps=int(model.num_timesteps), last_checkpoint=str(stage_checkpoint))
             write_yaml(run_dir / "status.yaml", status)
             train_env.close()
@@ -620,7 +503,7 @@ def train(algorithm, model_class, config_path, smoke=False, resume=None, run_nam
         final = run_dir / "final.zip"
         if model is None:
             raise RuntimeError("No model was created.")
-        save_checkpoint(model, final, algorithm)
+        save_checkpoint(model, final)
         status.update(state="completed", timesteps=int(model.num_timesteps), last_checkpoint=str(final))
         write_yaml(run_dir / "status.yaml", status)
         print(f"Training finished: {model.num_timesteps} timesteps", flush=True)
@@ -629,7 +512,7 @@ def train(algorithm, model_class, config_path, smoke=False, resume=None, run_nam
     except KeyboardInterrupt:
         if model is not None:
             interrupted = run_dir / "checkpoints" / f"interrupted_{model.num_timesteps:09d}.zip"
-            save_checkpoint(model, interrupted, algorithm)
+            save_checkpoint(model, interrupted)
             status.update(state="paused", timesteps=int(model.num_timesteps), last_checkpoint=str(interrupted))
         else:
             status["state"] = "paused"
@@ -646,21 +529,3 @@ def train(algorithm, model_class, config_path, smoke=False, resume=None, run_nam
             eval_env.close()
         if model is not None and hasattr(model, "_logger"):
             model.logger.close()
-
-
-def main(algorithm, model_class):
-    parser = argparse.ArgumentParser(description=f"Train {algorithm.upper()} across configured curriculum stages.")
-    parser.add_argument("--config", type=Path, default=ROOT / "configs" / f"{algorithm}.yaml")
-    parser.add_argument("--rewards", type=Path, help="Override the reward YAML for a new experiment.")
-    parser.add_argument("--encoder", type=Path, help="Optional LiDAR and navigation encoder YAML.")
-    parser.add_argument("--mix", type=Path, help="YAML distribution for training on current and previous stages.")
-    parser.add_argument("--smoke", action="store_true", help="Run the short verification curriculum.")
-    parser.add_argument("--resume", type=Path, help="Resume from a saved training checkpoint.")
-    parser.add_argument("--run-name", help="Directory name for a new experiment.")
-    parser.add_argument("--device", help="Override the configured CPU or CUDA device.")
-    parser.add_argument("--stop-after-stage", type=int, help="Pause after this curriculum stage.")
-    parser.add_argument("--init-from", type=Path, help="Initialize a new PPO run with policy weights from a checkpoint.")
-    parser.add_argument("--start-stage", type=int, default=1, help="First stage of a new initialized run (1-based).")
-    args = parser.parse_args()
-    train(algorithm, model_class, args.config, args.smoke, args.resume, args.run_name,
-          args.device, args.stop_after_stage, args.init_from, args.start_stage, args.mix, args.rewards, args.encoder)

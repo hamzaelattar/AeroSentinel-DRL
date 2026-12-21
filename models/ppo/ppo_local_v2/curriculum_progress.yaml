@@ -1,0 +1,49 @@
+- seed: 620300
+  retention:
+    navigation:
+      success_rate: 1.0
+      episodes: 5
+      seed: 620310
+    small_static:
+      success_rate: 1.0
+      episodes: 5
+      seed: 620315
+    clear_street:
+      success_rate: 1.0
+      episodes: 5
+      seed: 620320
+  stage: 6
+  timesteps: 8192
+  success_rate: 1.0
+  mean_coverage: 1.0
+  mean_waypoints: 20.8
+  mean_reward: 11.0652962
+  streak: 1
+  passed: true
+  end_reasons:
+    patrol_completed: 10
+  collision_types: {}
+  mean_risky_commands: 0.0
+  mean_safety_interventions: 0.0
+  rewards:
+  - 10.150744
+  - 11.023935
+  - 10.597224
+  - 10.770739
+  - 11.811465
+  - 10.877127
+  - 10.904199
+  - 10.638007
+  - 12.548178
+  - 11.331344
+  lengths:
+  - 677
+  - 792
+  - 733
+  - 778
+  - 847
+  - 746
+  - 783
+  - 731
+  - 899
+  - 793

@@ -1,0 +1,18 @@
+world:
+  size: 200         # Side length in metres
+  resolution: 1    # Metres per cell
+
+streets:
+  # Nominal centres in metres, sampled independently along each axis.
+  positions: [20, 60, 100, 140, 180]
+  position_jitter: 5
+  min_width: 6
+  max_width: 15
+
+buildings:
+  # Heights and the setback from each street edge are in metres.
+  min_height: 5
+  max_height: 30
+  setback: 2
+
+seed: 42

@@ -11,6 +11,11 @@ import yaml
 from environment.curriculum import CurriculumDroneEnv, load_curriculum
 
 
+ROOT = Path(__file__).resolve().parents[1]
+BEST_RUN = ROOT / "models/ppo/ppo_local_v2"
+BEST_MODEL = BEST_RUN / "checkpoints/stage_06_eval_000008192.zip"
+
+
 def checkpoint_environment(checkpoint, timesteps, render_mode=None, stage_number=None, scenario_run=None):
     """Optionally share a test curriculum and city while preserving each policy's sensors."""
     checkpoint = Path(checkpoint).resolve()
@@ -21,7 +26,12 @@ def checkpoint_environment(checkpoint, timesteps, render_mode=None, stage_number
         run = yaml.safe_load(file)
     if scenario_run is not None and stage_number is None:
         raise ValueError("A shared test curriculum requires an explicit stage.")
-    snapshot = (Path(scenario_run) if scenario_run is not None else run_dir) / "config"
+    # A test scenario may come from configs/ or a training snapshot.
+    snapshot = run_dir / "config"
+    if scenario_run is not None:
+        snapshot = Path(scenario_run)
+        if (snapshot / "config").is_dir():
+            snapshot = snapshot / "config"
     stages, obstacles, street_width = load_curriculum(snapshot / "curriculum.yaml")
     start_index = run["settings"].get("start_stage", 1) - 1
     boundaries = np.cumsum(run["settings"]["stage_timesteps"][start_index:])
@@ -187,28 +197,20 @@ def preview(env, predict, output_dir, label, seed=42, max_steps=300, show=False,
 
 
 def episode_predictor(model, deterministic=True):
-    """Create a fresh policy memory for a single preview episode."""
-    state = None
-    episode_start = np.ones(1, dtype=bool)
-
+    """Use the PPO action mean for reproducible flights by default."""
     def predict(observation):
-        nonlocal state
-        action, state = model.predict(
-            observation, state=state, episode_start=episode_start, deterministic=deterministic,
-        )
-        episode_start[0] = False
-        return action
+        return model.predict(observation, deterministic=deterministic)[0]
 
     return predict
 
 
 def main():
     parser = argparse.ArgumentParser(description="Visualize a saved policy and record its actions.")
-    parser.add_argument("checkpoint", type=Path)
+    parser.add_argument("checkpoint", nargs="?", type=Path, default=BEST_MODEL)
     duration = parser.add_mutually_exclusive_group()
-    duration.add_argument("--steps", type=int, default=300)
+    duration.add_argument("--steps", type=int, help="Stop after this many actions instead of the scenario limit.")
     duration.add_argument("--until-terminal", action="store_true", help="Disable the episode time limit for evaluation.")
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--seed", type=int, default=995000)
     parser.add_argument("--stage", type=int, help="Replay an explicit stage from the checkpoint curriculum.")
     parser.add_argument("--scenario-run", type=Path,
                         help="Use a saved test curriculum with --stage, keeping the model's drone settings.")
@@ -225,6 +227,8 @@ def main():
     torch.set_num_threads(1)
 
     checkpoint = args.checkpoint.resolve()
+    if args.stage is None and checkpoint == BEST_MODEL:
+        args.stage = 8
     model, algorithm = load_policy(checkpoint)
     env, stage = checkpoint_environment(
         checkpoint, model.num_timesteps, "human" if args.show else None, args.stage, args.scenario_run,
@@ -233,7 +237,8 @@ def main():
         preview(
             env, episode_predictor(model, deterministic=not args.stochastic),
             args.output, f"{algorithm.upper()} · {model.num_timesteps} steps · {stage}",
-            seed=args.seed, max_steps=None if args.until_terminal else args.steps, show=args.show, hold=args.show,
+            seed=args.seed, max_steps=None if args.until_terminal else (env.max_episode_steps if args.steps is None else args.steps),
+            show=args.show, hold=args.show,
             follow_camera=not args.free_camera,
         )
     except KeyboardInterrupt:
@@ -243,19 +248,9 @@ def main():
 
 
 def load_policy(checkpoint):
-    from stable_baselines3 import PPO, SAC
+    from stable_baselines3 import PPO
 
-    checkpoint = Path(checkpoint).resolve()
-    run_dir = next((parent for parent in checkpoint.parents if (parent / "run.yaml").is_file()), None)
-    if run_dir is None:
-        raise ValueError("Select a checkpoint from a training run.")
-    with open(run_dir / "run.yaml", encoding="utf-8") as file:
-        algorithm = yaml.safe_load(file)["algorithm"]
-    models = {"ppo": PPO, "sac": SAC}
-    if algorithm == "recurrent_ppo":
-        from sb3_contrib import RecurrentPPO
-        models[algorithm] = RecurrentPPO
-    return models[algorithm].load(str(checkpoint), device="cpu"), algorithm
+    return PPO.load(str(checkpoint), device="cpu"), "ppo"
 
 
 if __name__ == "__main__":

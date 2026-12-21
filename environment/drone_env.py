@@ -9,7 +9,6 @@ import yaml
 from environment.avoidance import DirectionalAvoidance
 from environment.city_generator import generate_city
 from environment.drone import Drone
-from environment.lidar_motion import LidarMotion
 from environment.observations import OBSERVATION_SIZE, ObservationBuilder, heading_rotation
 from environment.rewards import RewardCalculator
 from environment.sensors import Lidar3D
@@ -85,10 +84,7 @@ class DroneEnv(gym.Env):
             raise ValueError("Configure at least one charging station.")
         self.metadata = {**self.metadata, "render_fps": max(1, round(1 / (self.physics_timestep * self.physics_steps_per_action)))}
 
-        motion = config["observations"].get("motion")
-        self.motion = LidarMotion(**motion) if motion else None
-        size = OBSERVATION_SIZE + (self.motion.size if self.motion else 0)
-        self.observation_space = gym.spaces.Box(-1.0, 1.0, shape=(size,), dtype=np.float32)
+        self.observation_space = gym.spaces.Box(-1.0, 1.0, shape=(OBSERVATION_SIZE,), dtype=np.float32)
         self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(4,), dtype=np.float32)
         self.observations = ObservationBuilder.from_config(self.city_config_path, self.drone_config_path)
         self.rewards = RewardCalculator(rewards_config_path)
@@ -127,17 +123,12 @@ class DroneEnv(gym.Env):
 
     def _observe(self, readings=None):
         observation = self.observations.observe(self.drone, self.lidar, self.mission, lidar_distances=readings)
-        guard_enabled = self.navigation == "residual" and self.avoidance.enabled
-        if guard_enabled or self.motion:
-            position, directions = self.lidar.rays()
+        if self.navigation == "residual" and self.avoidance.enabled:
+            # The policy and safety monitor use the same scan, including any noise.
+            _, directions = self.lidar.rays()
             timestamp = self.physics_steps * self.physics_timestep
-            # The policy, motion estimator and safety monitor share the same noisy scan.
             ranges = observation[10:108] * self.lidar.max_range
-            if guard_enabled:
-                self.avoidance.record(timestamp, directions, ranges, self.lidar.max_range)
-            if self.motion:
-                features = self.motion.update(timestamp, position, directions, ranges, self.lidar.max_range)
-                observation = np.concatenate((observation, features))
+            self.avoidance.record(timestamp, directions, ranges, self.lidar.max_range)
         return observation
 
     def reset(self, *, seed=None, options=None):
@@ -162,8 +153,6 @@ class DroneEnv(gym.Env):
         self.last_command = np.zeros(4)
         self.last_requested_command = np.zeros(4)
         self.avoidance.reset()
-        if self.motion:
-            self.motion.reset()
         self.safety_interventions = 0
         self.risky_commands = 0
         self.last_safety_risk = 0.0

@@ -82,7 +82,7 @@ def pretrain(config, run_name, smoke=False):
     # There is no curriculum promotion during this separate parameter search.
     settings.pop("curriculum_gate", None)
     settings["device"] = "cpu"
-    run, cfg = _new_run("ppo", settings, smoke, run_name)
+    run, cfg = _new_run(settings, smoke, run_name)
     options = dict(cfg["pretrain"])
     if smoke:
         options.update(population=2, generations=1, elite=1, max_steps=3)
@@ -106,7 +106,7 @@ def pretrain(config, run_name, smoke=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("configs/ppo_local.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/ppo_local_v2.yaml"))
     parser.add_argument("--run-name", required=True)
     parser.add_argument("--smoke", action="store_true")
     pretrain(**vars(parser.parse_args()))

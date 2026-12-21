@@ -3,7 +3,6 @@ from pathlib import Path
 
 import numpy as np
 import pybullet as p
-import yaml
 
 from environment.curriculum import CurriculumDroneEnv, load_curriculum, training_distribution
 
@@ -41,7 +40,8 @@ class CurriculumTests(unittest.TestCase):
                 env.close()
 
     def test_mixed_training_samples_only_unlocked_stages_and_resets_parameters(self):
-        mix = yaml.safe_load((ROOT / "configs" / "mixed.yaml").read_text(encoding="utf-8"))
+        mix = {"current_probability": .60,
+               "previous_weights": {s.name: w for s, w in zip(self.stages, (1, 3, 2, 2))}}
         np.testing.assert_allclose(training_distribution(self.stages[:5], mix), [0.05, 0.15, 0.1, 0.1, 0.6])
         unlocked = [self.stages[0], self.stages[5]]
         env = CurriculumDroneEnv(unlocked[-1], self.obstacle_settings, self.regular_width,
